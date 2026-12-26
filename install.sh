@@ -1,5 +1,5 @@
 #!/bin/sh
-# Alpine Ridge 4.2 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
+# Alpine Ridge 4.2.1 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
 # Usage: sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4]
 # Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
@@ -33,8 +33,8 @@ arm64|aarch64)
   lego_sha=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999 ;;
 *) die '64비트 x86 또는 ARM 우분투 서버가 필요합니다.' ;;
 esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/df930bc0309db19099ee81ab504d02773e9c1a20/golf.zip'
-archive_sha='5fd6ad7bbefdc38d8e138137ac358ac9759d78c68fb4cca7de8c6d9249990133'
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/723477eb1101805c575753e4c9fa5c9c1fc0fb5f/golf.zip'
+archive_sha='e55f13ea7d94b9dc8af77ba637a7a67d0f270ae630f4944d8930271938af3458'
 work=$(mktemp -d /tmp/alpine-ridge-install.XXXXXXXXXX) || die 'temporary directory'
 clean() { case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac; }
 trap clean EXIT
@@ -82,7 +82,9 @@ hosted_prior = {
     'bc141ecc67186b4d64a4bd117d413e16c3fe58b268428a93db2d8d685c3e521a':
         ('4',68,'9a924804e1ac1bcc3fc395a9e36e3c7941ac23829771e466d3a9aa3ac8270f29'),
     '7b0b4283e147fb83e6bacd0475db014c5bb2bd84876ce1a04a90f872c52e2f2e':
-        ('4.1',68,'672d094765ff82a78ca28b14ccc31a7a19c73274b97fc18fabbdf7391cd1368a')
+        ('4.1',68,'672d094765ff82a78ca28b14ccc31a7a19c73274b97fc18fabbdf7391cd1368a'),
+    '678e005bbd85fd3688926effea68e9e70fe488b6b5aff8146b2f754888e4c4b2':
+        ('4.2',71,'4300c877a948ca71c7c218745b4b1db274cd6cd7b0597d3677371ef55ea76087')
 }
 def allow_previous(page,tag):
     if page.count(tag)!=1:return
@@ -193,7 +195,8 @@ def main():
                            'assets/index-Dx6pTKNy.css','assets/index-B6cEEhL_.js',
                            'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css',
                            'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css',
-                           'assets/index-CQ5lH-_R.js','assets/index-D8Vrc1oL.css'}
+                           'assets/index-CQ5lH-_R.js','assets/index-D8Vrc1oL.css',
+                           'assets/index-BSBolO8o.js','assets/index-Dqhkn1jd.css'}
     for name in files:
         parent = os.path.dirname(name)
         while parent:
@@ -411,7 +414,7 @@ def test_api(ssl=True):
         time.sleep(.45)
     raise Stop('게임룸 시작 실패. sudo journalctl -u alpine-ridge -n 20 --no-pager 로 확인하세요.')
 def message(root):
-    log('GOLF INSTALL OK - Alpine Ridge 4.2 | HTTP + HTTPS %d/%d | API OK' % (count,count))
+    log('GOLF INSTALL OK - Alpine Ridge 4.2.1 | HTTP + HTTPS %d/%d | API OK' % (count,count))
     log('게임과 초대    '+tls+'/golf/')
     log('로그인 · 게임룸 '+tls+'/golf/?online')
     log('연결 확인       '+tls+'/golf/status')
@@ -665,7 +668,7 @@ def ask(tgt,op):
         return 'unexpected'
     if '<meta name="golf-server" content="'+uri+'/golf/">' not in page:return 'wrong_page'
     return 'ok_buttons' if 'id="accountButton"' in page and 'id="logoutButton"' in page else 'ok_4.0'
-print('--- GOLF NET 4.2 ---')
+print('--- GOLF NET 4.2.1 ---')
 for name in ('nginx','alpine-ridge','alpine-ridge-renew.timer'):
     value=run('systemctl','is-active',name)[1]
     print(name+'='+(value if value in ('active','inactive','failed','activating') else 'unknown'))
