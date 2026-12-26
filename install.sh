@@ -1,46 +1,74 @@
 #!/bin/sh
-# Alpine Ridge 18 v3.0 - Ubuntu / Nginx
-# Usage: sudo sh install.sh [server-hostname]
-# This is invoked only after the complete installer has been received.
+# Alpine Ridge 4.0 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
+# Usage: sudo sh install.sh PUBLIC_IPV4
+# Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
+unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT TAR_OPTIONS NODE_OPTIONS NODE_EXTRA_CA_CERTS
 umask 077
-vhost=${1:-localhost}
-case "$vhost" in *[!a-zA-Z0-9.-]*|''|.*|-*) printf 'Provide an IPv4 address or hostname.\n' >&2; exit 1 ;; esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/e9d35a7b40ec2110937150e13c584e5c9d26d718/golf.zip'
-archive_sha='566bf85e7a29e8924f917a24f3497d2ef0172550ecfc105b4d60ec5474ae2380'
 die() { printf '%s\n' "GOLF INSTALL STOP - $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || die '관리자 권한이 필요합니다. sudo sh install.sh'
-for tool in curl sha256sum unzip python3 mktemp cp chmod; do
+[ "$(id -u)" = 0 ] || die 'sudo sh install.sh PUBLIC_IPV4'
+[ "$#" = 1 ] || die '명령 뒤에 공인 IPv4 주소를 지정해 주세요. sudo sh install.sh PUBLIC_IPV4'
+vhost=$1
+case "$vhost" in *[!0-9.]*|''|.*) die "공인 IPv4 주소가 필요합니다." ;; esac
+for tool in cmp ip curl sha256sum unzip python3 mktemp cp chmod openssl tar gzip nginx systemctl useradd install flock ss; do
     command -v "$tool" >/dev/null 2>&1 || die "필수 프로그램을 찾을 수 없습니다. $tool"
 done
+[ -d /run/systemd/system ] || die 'systemd로 시작한 우분투 서버에서 실행해 주세요.'
+systemctl is-active --quiet nginx || die 'Nginx 서비스가 실행 중이어야 합니다.'
+nginx -t
+case "$(uname -m)" in
+x86_64)
+  narch=x64; larch=amd64
+  node_sha=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+  lego_sha=7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24 ;;
+arm64|aarch64)
+  narch=arm64; larch=arm64
+  node_sha=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8
+  lego_sha=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999 ;;
+*) die '64비트 x86 또는 ARM 우분투 서버가 필요합니다.' ;;
+esac
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/10b5b8d5285d5821f8bfc05f2cf4a47726fdff70/golf.zip'
+archive_sha='a9d76b6adfe7f27283d372f462cdd4551287730bc7cc38a4603fa9915990d513'
 work=$(mktemp -d /tmp/alpine-ridge-install.XXXXXXXXXX) || die 'temporary directory'
-clean() {
-    case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac
-}
+clean() { case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac; }
 trap clean EXIT
 trap 'exit 1' HUP INT TERM
-echo '[1/4] GitHub에서 공개 게임 다운로드 및 SHA-256 검사'
-curl -q --fail --silent --show-error --location --max-redirs 3 --retry 2 \
-    --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 360 \
-    --max-filesize 41943040 --output "$work/game.zip" "$url" || die 'GitHub download failed'
-printf '%s  %s\n' "$archive_sha" "$work/game.zip" | sha256sum --check --status - || die 'ZIP checksum mismatch'
+get() {
+    curl -q --fail --silent --show-error --location --max-redirs 5 --retry 2 \
+       --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 600 \
+       --max-filesize "$4" --output "$work/$1" "$2" || die "다운로드 실패 $1"
+    printf '%s  %s\n' "$3" "$work/$1" | sha256sum --check --status - || die "SHA-256 오류 $1"
+}
+echo '[1/6] 설치 환경과 원본 게임 확인'
+python3 -I -S -c 'import ipaddress,sys; ip=ipaddress.IPv4Address(sys.argv[1]);sys.exit(0 if ip.is_global and not ip.is_multicast and not ip.is_reserved else 1)' "$vhost" || die '공인 IPv4 주소를 입력하세요.'
+get game.zip "$url" "$archive_sha" 46137344
 unzip -qq "$work/game.zip" -d "$work/reference" || die 'cannot extract ZIP'
-# Only modules supplied by Ubuntu python3-minimal are required.
-python3 -I -S - "$work" "$vhost" <<'RIDGE_PY'
-import fcntl, hashlib, os, signal, stat, subprocess, sys
-work, host = sys.argv[1:]
+echo '[2/6] 게임 서버 실행 파일과 IP 인증서 도구 확인'
+nv=v24.24.0
+lv=5.10.3
+get node.tgz "https://nodejs.org/dist/$nv/node-$nv-linux-$narch.tar.gz" "$node_sha" 80692224
+get lego.tgz "https://github.com/go-acme/lego/releases/download/v$lv/lego_v${lv}_linux_$larch.tar.gz" "$lego_sha" 26214400
+tar -xOzf "$work/node.tgz" "node-$nv-linux-$narch/bin/node" > "$work/node"
+tar -xOzf "$work/lego.tgz" lego > "$work/lego"
+chmod 700 "$work/node" "$work/lego"
+# Only Python modules from python3-minimal are used.
+python3 -I -S - "$work" "$vhost" "$archive_sha" <<'RIDGE_PY'
+import fcntl, hashlib, os, signal, stat, subprocess, sys, time, re, pwd, grp, ipaddress, glob
+from pathlib import Path
+work, host, ident = sys.argv[1:]
 ref = work + '/reference/golf'
-count = 65
+count = 68
 # Complete stock directory fingerprints, file counts and HTML digests.
 prior = {
     '3a39461c007a2595e14fe0f1621d986698bd8694bd238d5b25a9aaf1df2dc0a4':
         ('1',22,bytes.fromhex('afe2fccde5ac3c66228bef36e969c74ae00630a3b233a903febc571eb4013ed5')),
     '3d059663cd61124de6fb7e3117a1a37e453831e9e787a30c2d4099552bf7d6ba':
-        ('2',40,bytes.fromhex('bf6a67bbb9563a6c527eaad936b019561168473d09fdde43881b235cb59c75da'))
+        ('2',40,bytes.fromhex('bf6a67bbb9563a6c527eaad936b019561168473d09fdde43881b235cb59c75da')),
+    '2061561f49bcb7751be4ecf7c977caaa8eb213a9ee3836a638109b792ce720c5':
+        ('3',65,bytes.fromhex('a09657d7d5dd8f63629599d731d6413220c495712cf1a99da302b80410199a03'))
 }
 class Stop(Exception):
     pass
@@ -79,13 +107,13 @@ def fingerprint(directory, allowed=None):
     for name, value in sorted(files.items()):
         tree.update(os.fsencode(name) + b'\0' + value)
     return tree.hexdigest(), {k: v for k, v in files.items() if v}
-def http(path):
+def http(path, tls=False):
     # Loopback only. Ignore proxies, curl config files and HTTP redirects.
     r = subprocess.run(['curl','-q','--noproxy','*','-sS','--max-filesize','12582912',
         '--connect-timeout','3','--max-time','15','-H','Host: '+host,
         '-H','Accept-Encoding: identity','-o',work+'/reply','-w','%{http_code}',
-        'http://127.0.0.1'+path], stdout=subprocess.PIPE)
-    require(r.returncode == 0,'Nginx 127.0.0.1:80 응답 확인 실패')
+        *(['--connect-to',host+':443:127.0.0.1:443','https://'+host+path] if tls else ['http://127.0.0.1'+path])], stdout=subprocess.PIPE)
+    require(r.returncode == 0,'Nginx 내부 응답 확인 실패 '+path)
     with open(work+'/reply','rb') as f:
         return r.stdout.decode('ascii'),hashlib.sha256(f.read()).digest()
 def locate():
@@ -106,17 +134,12 @@ def locate():
         finally:
             os.unlink(root+probe)
     raise Stop('Nginx에서 제공하는 기본 웹 폴더를 찾을 수 없습니다. 기존 사이트와 설정은 그대로입니다.')
-def check_site(files, homepage):
+def check_site(files, homepage, tls=False):
     for name, wanted in sorted(files.items()):
         route='/golf/'+('' if name=='index.html' else name)
-        code, actual = http(route)
+        code, actual = http(route,tls)
         require((code,actual)==('200',wanted),'Nginx 검증 실패 '+route+' HTTP '+code)
     require(http('/')==homepage, '기본 홈페이지 응답이 달라졌습니다.')
-def message():
-    log('GOLF INSTALL OK - Alpine Ridge 3.0, local HTTP 200, %d/%d files verified' % (count,count))
-    log('Game  http://'+host+'/golf/')
-    log('HTTPS  https://hydro8888.github.io/alpine-ridge-golf/')
-    log('온라인 게임룸  https://alpine-ridge-golf.james8888888.chatgpt.site/')
 def exchange(src, dst):
     # On full Ubuntu installations swap directories atomically. For
     # python3-minimal use guarded same-filesystem renames with rollback.
@@ -127,10 +150,15 @@ def exchange(src, dst):
         return False
     return swap(-100,os.fsencode(src),-100,os.fsencode(dst),2)==0
 def main():
+    html = Path(ref,'index.html')
+    raw=html.read_text()
+    require(raw.count('<head>')==1,'게임 시작 화면 오류')
+    html.write_text(raw.replace('<head>','<head>\n  <meta name="golf-server" content="https://'+host+'/golf/">'))
     new, files = fingerprint(ref)
     require(len(files)==count and 'index.html' in files,'배포본 파일 구성이 잘못되었습니다.')
     allowed = set(files) | {'assets/index-B6qVwHqf.css','assets/index-CHDWDr8o.js',
-                           'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css'}
+                           'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css',
+                           'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css'}
     for name in files:
         parent = os.path.dirname(name)
         while parent:
@@ -138,7 +166,7 @@ def main():
             parent = os.path.dirname(parent)
     def inspect(path):
         return fingerprint(path, allowed)
-    log('[2/4] 현재 웹 폴더와 기존 게임 검사')
+    log('[3/6] 현재 웹 폴더와 기존 게임 검사')
     root = locate()
     lock = os.open(root,os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -153,14 +181,18 @@ def main():
         current, oldfiles=inspect(dest)
         if current==new:
             check_site(files, homepage)
-            log('같은 버전이 이미 설치되어 있습니다. 변경 없음.')
-            return message()
+            log('게임 파일이 최신 상태입니다. HTTPS와 게임 서버를 확인합니다.')
+            setup(root)
+            check_site(files,homepage,True)
+            test_api()
+            return message(root)
         require(current in prior and len(oldfiles)==prior[current][1] and seen[1]==prior[current][2],
-            '기존 /golf/가 배포된 1.0 또는 2.0 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
+            '기존 /golf/가 배포된 1.0·2.0·3.0 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
         check_site(oldfiles,homepage)
     else:
         require(seen[0]=='404','기존 /golf/ 응답이 있습니다. 설치하지 않았습니다.')
-    log('[3/4]', '기존 '+prior[current][0]+'.0 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
+    setup(root)
+    log('[5/6]', '기존 '+prior[current][0]+'.0 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
     if upgrade:
         backups='/var/backups'
         os.makedirs(backups,mode=0o755,exist_ok=True)
@@ -196,9 +228,11 @@ def main():
                 if upgrade:
                     os.rename(dest,before)
                 os.rename(candidate,dest)
-            log('[4/4] Nginx에서 게임 파일 전체와 홈페이지 재확인')
+            log('[6/6] Nginx에서 게임 파일 전체와 홈페이지 재확인')
             require(inspect(dest)[0]==new,'게시한 새 버전 확인 실패')
             check_site(files,homepage)
+            check_site(files,homepage,True)
+            test_api()
         except BaseException:
             preserve=True
             if swapped:
@@ -213,7 +247,7 @@ def main():
             preserve=False
             log('ROLLBACK OK - 기존 상태로 복원했습니다.')
             raise
-        message()
+        message(root)
     finally:
         # Delete only verified stock data in this invocation's private stage.
         for tmp in ([] if preserve else [candidate,before]):
@@ -232,10 +266,294 @@ def main():
             os.rmdir(stage)
         except OSError:
             log('임시 폴더를 보존했습니다.',stage)
+
+# Self-hosted clubhouse. The dedicated game service is separate from the
+# static tree so neither backups nor server secrets can be fetched via HTTP.
+app=Path('/opt/alpine-ridge')
+state=Path('/var/lib/alpine-ridge')
+etc=Path('/etc/alpine-ridge')
+service=Path('/etc/systemd/system')
+config=Path('/etc/nginx/conf.d/alpine-ridge.conf')
+current=app/'current'
+build=app/('release-'+ident[:20])
+pack=Path(work,'reference','club')
+name='ridge-golf'
+timer='alpine-ridge-renew.timer'
+unit='alpine-ridge.service'
+changed=[]
+active={}
+enabled={}
+started=False
+manifest=etc/'deployment'
+tls='https://'+host
+account='https://acme-v02.api.letsencrypt.org/directory'
+flags=['curl','-q','--silent','--show-error','--connect-timeout','5','--max-time','25','--max-filesize','32768']
+def run(*args):
+    subprocess.run(args,check=True)
+def capture(*args):
+    return subprocess.check_output(args).decode('utf8').strip()
+def quiet(*args):
+    return subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+def require_owned(p,mode=0o022):
+    require(p.resolve()==p and not p.is_symlink(),'심볼릭 링크를 사용할 수 없습니다. '+str(p))
+    st=p.lstat()
+    require(st.st_uid==0 and not st.st_mode&mode,'경로 소유자나 권한을 확인하세요. '+str(p))
+def folder(p,mode=0o755,private=False):
+    require_owned(p.parent)
+    if not os.path.lexists(p):
+        p.mkdir(mode=mode)
+        p.chmod(mode)
+    require_owned(p,0o077 if private else 0o022)
+    require(p.is_dir(),'기존 경로를 확인하세요. '+str(p))
+def write(p,b,mode=0o600):
+    require_owned(p.parent)
+    tmp=p.parent/('.ridge-'+os.urandom(9).hex())
+    with tmp.open('xb') as file:
+        file.write(b)
+        file.flush()
+        os.fsync(file.fileno())
+    tmp.chmod(mode)
+    os.replace(tmp,p)
+def switch(path):
+    tmp=app/('.switch-'+os.urandom(9).hex())
+    tmp.symlink_to(path)
+    os.replace(tmp,current)
+def read_if(p):
+    if not os.path.lexists(p):return None
+    require_owned(p)
+    require(p.is_file() and p.stat().st_nlink==1 and p.stat().st_size<1048576,
+            '관리 경로에 다른 파일이 있습니다. '+str(p))
+    return p.read_bytes()
+def tracked(p,b,mode):
+    old=read_if(p)
+    if old==b:return
+    changed.append((p,old,mode))
+    write(p,b,mode)
+def addresses():
+    result=[]
+    for line in capture('ip','-4','-o','address','show','scope','global').splitlines():
+        m=re.search(r'\binet ([0-9.]+)/',line)
+        if m and ipaddress.IPv4Address(m[1]).is_private:
+            result.append(m[1])
+    return result
+def health(ssl=True):
+    url=tls+'/golf/api/club' if ssl else 'http://127.0.0.1:19418/golf/api/club'
+    opts=['--connect-to',host+':443:127.0.0.1:443'] if ssl else ['-H','X-Ridge-Address: 127.0.0.1']
+    probe=subprocess.run([*flags,'--noproxy','*',*opts,'--fail','-H','Host: '+host,'-H','Origin: '+tls,
+         '-H','X-Ridge-Game: 3','-H','Content-Type: application/json','--data','{"op":"who"}',url],
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    return probe.returncode==0 and re.fullmatch(rb'\{"user":null,"now":\d+\}',probe.stdout)
+def test_api(ssl=True):
+    for attempt in range(40):
+        if health(ssl):return
+        time.sleep(.45)
+    raise Stop('게임룸 시작 실패. sudo journalctl -u alpine-ridge -n 20 --no-pager 로 확인하세요.')
+def message(root):
+    log('GOLF INSTALL OK - Alpine Ridge 4.0 | HTTP + HTTPS %d/%d | API OK' % (count,count))
+    log('게임과 초대    '+tls+'/golf/')
+    log('게임룸 바로가기 '+tls+'/golf/?online')
+    log('자체 서버 로그인과 인증서 자동 갱신이 준비됐습니다.')
+    log('외부 접속은 휴대폰 Wi-Fi를 끄고 위 HTTPS 주소로 확인하세요.')
+    log('공유기 포트 전달  TCP 80 → 80 (인증서 갱신), TCP 443 → 443 (게임룸)')
+    for addr in addresses()[:3]:
+        log('내부 주소 후보 '+addr+'  |  내부망 싱글  http://'+addr+'/golf/')
+    if quiet('sh','-c','command -v ufw') and 'Status: active' in capture('env','LC_ALL=C','ufw','status'):
+        log('UFW 사용 중입니다. 외부 접속이 안 되면 sudo ufw status 에서 TCP 443도 확인하세요.')
+    log('계정 백업은 /var/lib/alpine-ridge 폴더의 DB와 키를 반드시 함께 보관하세요.')
+def consent():
+    # Require the operator to review the live CA subscriber agreement locally.
+    directory=capture(*flags,'-f','--proto','=https',account)
+    match=re.search(r'"termsOfService"\s*:\s*"(https://letsencrypt\.org/documents/[a-zA-Z0-9._-]+\.pdf)"',directory)
+    require(match and '"shortlived"' in directory,'Let’s Encrypt의 약관이나 IP 인증서 유형을 찾을 수 없습니다.')
+    terms=(match[1]+'\n').encode()
+    if read_if(etc/'terms-ok')==terms:return
+    log('')
+    log('Let’s Encrypt 무료 IP 인증서 신청 및 자동 갱신')
+    log('공인 IP가 공개 인증서 로그에 기록됩니다. 외부 TCP 80은 갱신 때도 필요합니다.')
+    log('약관  '+match[1])
+    log('인증서 신청자 약관을 읽고 동의하면 YES 를 입력하세요. 그 외에는 중지합니다.')
+    try:
+        with open('/dev/tty','r') as terminal:
+            yes=terminal.readline().strip()
+    except OSError:
+        raise Stop('약관 동의가 필요합니다. 로그인한 서버 터미널에서 직접 실행하세요.')
+    require(yes=='YES','동의하지 않아 인증서 신청과 게임 교체를 중단했습니다.')
+    write(etc/'terms-ok',terms)
+def check_challenge(root):
+    last=Path(root)
+    for item in ['.well-known','acme-challenge']:
+        last=last/item
+        folder(last)
+    filename=os.urandom(16).hex()
+    sample=os.urandom(32).hex().encode()
+    token=last/filename
+    with token.open('xb') as f:f.write(sample)
+    try:
+        token.chmod(0o644)
+        require(http('/.well-known/acme-challenge/'+filename)==('200',hashlib.sha256(sample).digest()),
+                'HTTP 인증 경로가 차단되어 있습니다. Nginx의 .well-known/acme-challenge 경로를 확인하세요.')
+    finally:token.unlink()
+def check_certificate():
+    cert=etc/'acme/certificates/golf.crt'
+    issuer=cert.parent/'golf.issuer.crt'
+    require(quiet('openssl','x509','-noout','-checkend','3600','-in',cert) and
+            quiet('openssl','verify','-purpose','sslserver','-verify_ip',host,'-untrusted',issuer,cert),
+            'IP 인증서 유효성 또는 신뢰 체인 확인 실패')
+    log(capture('openssl','x509','-noout','-enddate','-in',cert))
+def certificate(root):
+    check_challenge(root)
+    consent()
+    folder(etc/'acme',0o700,True)
+    with (etc/'renew.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        cert=etc/'acme/certificates/golf.crt'
+        if not (cert.exists() and quiet('openssl','x509','-noout','-checkend','172800','-in',cert)):
+            cmd=[build/'lego','run','--path',etc/'acme','--server',account,'--accept-tos',
+                '--key-type','ec384','--domains',host,'--cert.name','golf','--profile','shortlived',
+                '--http','--http.webroot',root,'--no-random-sleep']
+            mask=os.umask(0o022)
+            try:
+                env={'PATH':os.environ['PATH'],'HOME':'/root','LANG':'C.UTF-8'}
+                r=subprocess.run(cmd,env=env,timeout=330)
+            finally:os.umask(mask)
+            require(r.returncode==0,'인증서 발급 실패. 공인 IP, 외부 TCP 80 포트 전달, 서버 시각을 확인하세요.')
+        check_certificate()
+def stage_runtime():
+    # Versioned, immutable private executable bundle. Never overwrite a
+    # modified release. Installing an existing version verifies every file.
+    expected={'node':Path(work,'node'),'lego':Path(work,'lego'),
+              'club.mjs':pack/'club.mjs','base.sql':pack/'base.sql','renew.sh':pack/'renew.sh'}
+    exists=os.path.lexists(build)
+    folder(build)
+    if not exists:
+        for item,source in expected.items():
+            run('install','-m','0755' if item in ['node','lego','renew.sh'] else '0644',source,build/item)
+    require(set(expected)=={x.name for x in build.iterdir()},'게임 서버 프로그램 폴더가 손상되었습니다.')
+    for item,source in expected.items():
+        require_owned(build/item)
+        require((build/item).is_file() and (build/item).stat().st_nlink==1 and quiet('cmp','-s',source,build/item),
+                '서버 프로그램이 배포된 파일과 다릅니다. '+item)
+    require(capture(build/'node','--version')=='v24.24.0','Node.js 실행 버전 확인 실패')
+    run(build/'lego','--version')
+def user():
+    try:
+        u=pwd.getpwnam(name)
+    except KeyError:
+        require(not os.path.lexists(state),'기존 계정 저장소의 관리자 계정이 없습니다.')
+        run('useradd','--system','--user-group','--shell','/usr/sbin/nologin','--home-dir',state,'--no-create-home',name)
+        u=pwd.getpwnam(name)
+    require(u.pw_uid!=0 and u.pw_gid!=0 and u.pw_dir==str(state) and u.pw_shell=='/usr/sbin/nologin' and
+        grp.getgrgid(u.pw_gid).gr_name==name and not grp.getgrgid(u.pw_gid).gr_mem and
+        set(os.getgrouplist(name,u.pw_gid))=={u.pw_gid},'서비스 계정 이름이 이미 사용 중입니다.')
+    require_owned(state.parent)
+    if not os.path.lexists(state):
+        state.mkdir(0o700)
+        os.chown(state,u.pw_uid,u.pw_gid)
+    s=state.lstat()
+    require(stat.S_ISDIR(s.st_mode) and state.resolve()==state and s.st_uid==u.pw_uid and s.st_gid==u.pw_gid and
+            not s.st_mode&0o077,'계정 저장소 소유자 또는 권한이 다릅니다.')
+def preflight(root):
+    global previous
+    for p in [service,config.parent]:
+        require_owned(p)
+    for p in (app,etc):
+        if os.path.lexists(p):
+            require_owned(p)
+            require(p.is_dir(),'게임 프로그램 경로가 사용 중입니다.')
+    previous=None
+    if os.path.lexists(current):
+        require(current.is_symlink() and Path(os.readlink(current)).parent==app and
+                re.fullmatch('release-[a-f0-9]{20}',Path(os.readlink(current)).name),'서버 경로가 변경됐습니다.')
+        previous=Path(os.readlink(current))
+        require_owned(previous)
+    for n in (timer,unit):
+        active[n]=quiet('systemctl','is-active','--quiet',n)
+        enabled[n]=quiet('systemctl','is-enabled','--quiet',n)
+    if os.path.lexists(etc):
+        require_owned(etc,0o077)
+        if (etc/'server.env').exists():
+            require(read_if(etc/'server.env')==environment(root),'설치된 공인 주소 또는 웹 루트가 다릅니다. 보존 후 중단했습니다.')
+    # Protect any already installed v4 configuration, including operator edits.
+    old={}
+    if os.path.lexists(manifest):
+        for line in read_if(manifest).decode('utf8').splitlines():
+            k,digest=line.split(' ',1)
+            old[k]=digest
+    for f,b in components(root).items():
+        original=read_if(f)
+        if original is not None:
+            require(original==b or old.get(str(f))==hashlib.sha256(original).hexdigest(),
+                    '직접 변경된 설정을 보존합니다. '+str(f))
+    require(not quiet('sh','-c',"ss -Hltn 'sport = :443' | grep -q .") or bool(previous and config.is_file()),
+            'TCP 443에서 이미 다른 서비스가 실행 중입니다. 기존 설정을 보존하고 중지했습니다.')
+    require(not quiet('sh','-c',"ss -Hltn 'sport = :19418' | grep -q .") or bool(previous and active[unit]),
+            '로컬 게임용 포트가 사용 중입니다.')
+    require(not quiet('systemctl','is-active','--quiet','alpine-ridge-renew.service'),'인증서 갱신 중입니다. 갱신 후 다시 실행하세요.')
+def environment(root):
+    return ('GOLF_IP='+host+'\nGOLF_ROOT='+root+'\n').encode()
+def components(root):
+    template=(pack/'nginx.tmpl').read_text()
+    nginx=template.replace('@IP@',host).replace('@ROOT@',root)
+    files={config:nginx.encode(),etc/'server.env':environment(root)}
+    for n in (unit,timer,'alpine-ridge-renew.service'):
+        files[service/n]=(pack/n).read_bytes()
+    return files
+def setup(root):
+    global started
+    log('[4/6] 자체 서버 설치, IP 인증서 확인, 갱신 예약')
+    preflight(root)
+    folder(app)
+    folder(etc,0o700,True)
+    stage_runtime()
+    certificate(root)
+    user()
+    files=components(root)
+    started=True
+    if previous!=build:
+        switch(build)
+    for f,b in files.items():
+        tracked(f,b,0o600 if f.parent==etc else 0o644)
+    run('nginx','-t')
+    run('systemctl','daemon-reload')
+    run('systemctl','enable',unit,timer)
+    run('systemctl','restart' if previous!=build or changed else 'start',unit)
+    test_api(False)
+    run('systemctl','reload','nginx')
+    test_api()
+    run('systemctl','restart' if changed else 'start',timer)
+    require(quiet('systemctl','is-active','--quiet',timer) and quiet('systemctl','is-enabled','--quiet',unit),
+           '게임 서비스 자동 시작이나 인증서 갱신 등록을 확인할 수 없습니다.')
+    info=''.join(str(f)+' '+hashlib.sha256(b).hexdigest()+'\n' for f,b in files.items())
+    tracked(manifest,info.encode(),0o600)
+def recover():
+    if not started:return
+    log('기존 Nginx 및 게임 서버 설정 복원 중')
+    ok=True
+    for n in (timer,unit):
+        quiet('systemctl','stop',n)
+        if not enabled[n]:quiet('systemctl','disable',n)
+    if previous:
+        switch(previous)
+    elif current.is_symlink() and Path(os.readlink(current))==build:
+        current.unlink()
+    for p,old,mode in reversed(changed):
+        if old is None:
+            if p.is_file():p.unlink()
+        else:write(p,old,mode)
+    run('systemctl','daemon-reload')
+    for n in (unit,timer):
+        if enabled[n]:ok=quiet('systemctl','enable',n) and ok
+        if active[n]:ok=quiet('systemctl','start',n) and ok
+    run('nginx','-t')
+    run('systemctl','reload','nginx')
+    log('SERVICE ROLLBACK OK' if ok else '서비스 자동 재시작을 확인하세요.')
 try:
     main()
-except (OSError,Stop,subprocess.SubprocessError) as e:
+except BaseException as e:
+    try:recover()
+    except BaseException as failure:log('설정 복원 확인 필요',str(failure))
     sys.exit('GOLF INSTALL STOP - '+str(e))
+
 RIDGE_PY
 )
 install_alpine_ridge "$@"
