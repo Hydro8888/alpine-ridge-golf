@@ -1,16 +1,48 @@
-Alpine Ridge — original 18-hole golf simulator
-The virtual location, hole designs, interface, swing rig, clothing and course scenery are original to this game.
+Alpine Ridge 18 • Version 2.0 • 2026-12-26
+Original 18-hole golf simulator
 
-The body mesh uses CC0 MakeHuman hm08 vertices and targets.
-https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/3dobjs
-https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/targets/macrodetails
-MakeHuman credits include Manuel Bastioni, Data Collection AB, Joel Palmius and Jonas Hauquier. The original files contain the CC0 release notices.
+The fictional location, hole layouts, interface, swing rig, apparel, equipment,
+course assembly and real-time shaders were created for Alpine Ridge.
+The four photographs in the gallery are Cycles renders of the playable first
+tee. Blender was used to model clothing details, prepare materials, bake
+ambient occlusion and grass, and render foliage and stills.
 
-The turf uses Grass 005 from ambientCG under CC0 1.0.
-https://ambientcg.com/view?id=Grass005
+CC0 materials and meshes
 https://creativecommons.org/publicdomain/zero/1.0/
 
-Skyline and tree textures were created for Alpine Ridge with OpenAI image generation.
-Driver, iron, cup and alpine ambience audio were created with OpenAI Sound and edited for play. The game synthesizes short putt, splash and bounce effects with Web Audio.
+MakeHuman hm08 geometry and targets, adapted for the head and forearms
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/3dobjs
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/targets/macrodetails
+MakeHuman system assets, young_asian_male and middleage_asian_male.
+Only a masked region of the facial texture is used.
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+MakeHuman credits include Manuel Bastioni, Data Collection AB, Joel Palmius
+and Jonas Hauquier. The original files include the CC0 release notices.
+
+Grass 005 from ambientCG
+https://ambientcg.com/view?id=Grass005
+
+Poly Haven assets, including the Alpine lighting and reflection source
+https://polyhaven.com/license
+https://polyhaven.com/a/alps_field
+https://polyhaven.com/a/rock_face_04
+https://polyhaven.com/a/fir_tree_01
+https://polyhaven.com/a/pine_tree_01
+https://polyhaven.com/a/fir_sapling_medium
+https://polyhaven.com/a/pine_sapling_small
+https://polyhaven.com/a/tree_small_02
+https://polyhaven.com/a/fern_02
+https://polyhaven.com/a/rock_moss_set_01
+
+Mountain skyline and broadleaf tree textures were created for this game
+using OpenAI image generation.
+
+Original music and sound design
+Morning, Cedar and Alpenglow, woodland birds, mountain air, valley ambience,
+lake, flowing water, splash, driver, iron and cup sounds were created with
+OpenAI Sound and edited for play. Additional short effects are synthesized
+with Web Audio. The mix changes with wind, altitude and distance to water.
+
 Three.js is distributed under the MIT license.
 Inter Tight, Barlow Semi Condensed and Noto Sans KR use the SIL Open Font License.
+License texts accompany the game assets.
