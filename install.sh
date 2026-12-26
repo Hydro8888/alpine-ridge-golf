@@ -1,6 +1,6 @@
 #!/bin/sh
-# Alpine Ridge 4.1 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
-# Usage: sudo sh install.sh PUBLIC_IPV4
+# Alpine Ridge 4.2 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
+# Usage: sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4]
 # Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
 set -eu
@@ -10,7 +10,10 @@ unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT TAR_OPTIONS NODE_OPTIONS NODE_EXT
 umask 077
 die() { printf '%s\n' "GOLF INSTALL STOP - $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die 'sudo sh install.sh PUBLIC_IPV4'
-[ "$#" = 1 ] || die '명령 뒤에 공인 IPv4 주소를 지정해 주세요. sudo sh install.sh PUBLIC_IPV4'
+[ "$#" = 1 ] || [ "$#" = 2 ] || die 'sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4]'
+RIDGE_LOCAL=${2:-}
+case "$RIDGE_LOCAL" in *[!0-9.]*) die '게스트용 내부 IPv4 주소를 확인하세요.' ;; esac
+export RIDGE_LOCAL
 vhost=$1
 case "$vhost" in *[!0-9.]*|''|.*) die "공인 IPv4 주소가 필요합니다." ;; esac
 for tool in cmp ip curl sha256sum unzip python3 mktemp cp chmod openssl tar gzip nginx systemctl useradd install flock ss; do
@@ -30,8 +33,8 @@ arm64|aarch64)
   lego_sha=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999 ;;
 *) die '64비트 x86 또는 ARM 우분투 서버가 필요합니다.' ;;
 esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/7ed384f5409532176b891f60f48e8d1534de4a61/golf.zip'
-archive_sha='9389bb5614b31cf731b3cf84399aabe7bd6a0d266edec364318d6eb1cbc18e9e'
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/df930bc0309db19099ee81ab504d02773e9c1a20/golf.zip'
+archive_sha='5fd6ad7bbefdc38d8e138137ac358ac9759d78c68fb4cca7de8c6d9249990133'
 work=$(mktemp -d /tmp/alpine-ridge-install.XXXXXXXXXX) || die 'temporary directory'
 clean() { case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac; }
 trap clean EXIT
@@ -60,7 +63,7 @@ import fcntl, hashlib, os, signal, stat, subprocess, sys, time, re, pwd, grp, ip
 from pathlib import Path
 work, host, ident = sys.argv[1:]
 ref = work + '/reference/golf'
-count = 68
+count = 71
 # Complete stock directory fingerprints, file counts and HTML digests.
 prior = {
     '3a39461c007a2595e14fe0f1621d986698bd8694bd238d5b25a9aaf1df2dc0a4':
@@ -77,7 +80,9 @@ class Stop(Exception):
 # The public archive and the server address are checked independently.
 hosted_prior = {
     'bc141ecc67186b4d64a4bd117d413e16c3fe58b268428a93db2d8d685c3e521a':
-        ('4',68,'9a924804e1ac1bcc3fc395a9e36e3c7941ac23829771e466d3a9aa3ac8270f29')
+        ('4',68,'9a924804e1ac1bcc3fc395a9e36e3c7941ac23829771e466d3a9aa3ac8270f29'),
+    '7b0b4283e147fb83e6bacd0475db014c5bb2bd84876ce1a04a90f872c52e2f2e':
+        ('4.1',68,'672d094765ff82a78ca28b14ccc31a7a19c73274b97fc18fabbdf7391cd1368a')
 }
 def allow_previous(page,tag):
     if page.count(tag)!=1:return
@@ -185,6 +190,7 @@ def main():
     new, files = fingerprint(ref)
     require(len(files)==count and 'index.html' in files,'배포본 파일 구성이 잘못되었습니다.')
     allowed = set(files) | {'assets/index-B6qVwHqf.css','assets/index-CHDWDr8o.js',
+                           'assets/index-Dx6pTKNy.css','assets/index-B6cEEhL_.js',
                            'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css',
                            'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css',
                            'assets/index-CQ5lH-_R.js','assets/index-D8Vrc1oL.css'}
@@ -223,7 +229,8 @@ def main():
     else:
         require(seen[0]=='404','기존 /golf/ 응답이 있습니다. 설치하지 않았습니다.')
     setup(root)
-    log('[5/6]', '기존 '+prior[current][0]+'.0 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
+    version=prior[current][0] if upgrade else ''
+    log('[5/6]', '기존 '+version+('' if '.' in version else '.0')+' 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
     if upgrade:
         backups='/var/backups'
         os.makedirs(backups,mode=0o755,exist_ok=True)
@@ -316,6 +323,7 @@ active={}
 enabled={}
 started=False
 manifest=etc/'deployment'
+guest=''
 tls='https://'+host
 account='https://acme-v02.api.letsencrypt.org/directory'
 flags=['curl','-q','--silent','--show-error','--connect-timeout','5','--max-time','25','--max-filesize','32768']
@@ -367,6 +375,29 @@ def addresses():
         if m and ipaddress.IPv4Address(m[1]).is_private:
             result.append(m[1])
     return result
+def guest_interface():
+    # Explicit opt-in on first install. Never bind a wildcard or a public IP.
+    # A later one-argument update keeps the existing local interface.
+    value=os.environ.get('RIDGE_LOCAL','')
+    if not value:
+        old=read_if(service/unit) or b''
+        prev=re.search(rb'^Environment=GOLF_LAN=([0-9.]+)/[0-9]+$',old,re.M)
+        if not prev:return ''
+        value=prev[1].decode('ascii')
+    address=ipaddress.IPv4Address(value)
+    private=('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')
+    require(any(address in ipaddress.IPv4Network(net) for net in private),'게스트 방은 사설 IPv4 전용입니다.')
+    for line in capture('ip','-4','-o','address','show','scope','global').splitlines():
+        match=re.search(r'\binet '+re.escape(value)+r'/([0-9]+)\b',line)
+        if match and 1<=int(match[1])<=30:
+            return value+'/'+str(max(24,int(match[1])))
+    raise Stop('서버에 할당된 내부망 주소와 접두사를 확인하세요. '+value)
+def guest_ok():
+    ip=guest.split('/')[0]
+    probe=subprocess.run([*flags,'--noproxy','*','--fail','-H','Origin: http://'+ip,
+        '-H','X-Ridge-Game: 3','-H','Content-Type: application/json','--data','{"op":"who"}',
+        'http://'+ip+':19419/golf/api/guest'],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    return probe.returncode==0 and re.fullmatch(rb'\{"user":null,"now":\d+\}',probe.stdout)
 def health(ssl=True):
     url=tls+'/golf/api/club' if ssl else 'http://127.0.0.1:19418/golf/api/club'
     opts=['--connect-to',host+':443:127.0.0.1:443'] if ssl else ['-H','X-Ridge-Address: 127.0.0.1']
@@ -380,7 +411,7 @@ def test_api(ssl=True):
         time.sleep(.45)
     raise Stop('게임룸 시작 실패. sudo journalctl -u alpine-ridge -n 20 --no-pager 로 확인하세요.')
 def message(root):
-    log('GOLF INSTALL OK - Alpine Ridge 4.1 | HTTP + HTTPS %d/%d | API OK' % (count,count))
+    log('GOLF INSTALL OK - Alpine Ridge 4.2 | HTTP + HTTPS %d/%d | API OK' % (count,count))
     log('게임과 초대    '+tls+'/golf/')
     log('로그인 · 게임룸 '+tls+'/golf/?online')
     log('연결 확인       '+tls+'/golf/status')
@@ -390,6 +421,9 @@ def message(root):
     route=capture('ip','-4','route','get',host) if quiet('ip','-4','route','get',host) else ''
     local=re.search(r'\bsrc ([0-9.]+)',route)
     if local and local[1] in addresses():log('내부망 게임     http://'+local[1]+'/golf/')
+    if guest:
+        log('LAN GUEST OK   http://'+guest.split('/')[0]+'/golf/?guest')
+        log('내부 게스트 전용 TCP 19419는 외부에 포트 전달하지 마세요.')
     if quiet('sh','-c','command -v ufw') and 'Status: active' in capture('env','LC_ALL=C','ufw','status'):
         log('UFW 사용 중입니다. 외부 접속이 안 되면 sudo ufw status 에서 TCP 443도 확인하세요.')
     log('계정 백업은 /var/lib/alpine-ridge 폴더의 DB와 키를 반드시 함께 보관하세요.')
@@ -486,7 +520,7 @@ def user():
     require(stat.S_ISDIR(s.st_mode) and state.resolve()==state and s.st_uid==u.pw_uid and s.st_gid==u.pw_gid and
             not s.st_mode&0o077,'계정 저장소 소유자 또는 권한이 다릅니다.')
 def preflight(root):
-    global previous
+    global previous,guest
     for p in [service,config.parent]:
         require_owned(p)
     for p in (app,etc):
@@ -512,6 +546,11 @@ def preflight(root):
         for line in read_if(manifest).decode('utf8').splitlines():
             k,digest=line.split(' ',1)
             old[k]=digest
+    guest=guest_interface()
+    if guest:
+        in_use=quiet('sh','-c',"ss -Hltn 'sport = :19419' | grep -q .")
+        require(not in_use or previous and active[unit] and b'Environment=GOLF_LAN=' in (read_if(service/unit) or b''),
+                '게스트용 포트 19419가 이미 사용 중입니다.')
     for f,b in components(root).items():
         original=read_if(f)
         if original is not None:
@@ -530,6 +569,8 @@ def components(root):
     files={config:nginx.encode(),etc/'server.env':environment(root)}
     for n in (unit,timer,'alpine-ridge-renew.service'):
         files[service/n]=(pack/n).read_bytes()
+    if guest:
+        files[service/unit]=files[service/unit].replace(b'[Service]\n',('[Service]\nEnvironment=GOLF_LAN='+guest+'\n').encode())
     return files
 def setup(root):
     global started
@@ -551,6 +592,7 @@ def setup(root):
     run('systemctl','enable',unit,timer)
     run('systemctl','restart' if previous!=build or changed else 'start',unit)
     test_api(False)
+    if guest:require(guest_ok(),'내부 게스트 연결 실패. 서버의 내부 주소와 TCP 19419를 확인하세요.')
     run('systemctl','reload','nginx')
     test_api()
     for attempt in range(12):
@@ -623,7 +665,7 @@ def ask(tgt,op):
         return 'unexpected'
     if '<meta name="golf-server" content="'+uri+'/golf/">' not in page:return 'wrong_page'
     return 'ok_buttons' if 'id="accountButton"' in page and 'id="logoutButton"' in page else 'ok_4.0'
-print('--- GOLF NET 4.1 ---')
+print('--- GOLF NET 4.2 ---')
 for name in ('nginx','alpine-ridge','alpine-ridge-renew.timer'):
     value=run('systemctl','is-active',name)[1]
     print(name+'='+(value if value in ('active','inactive','failed','activating') else 'unknown'))
@@ -636,6 +678,11 @@ for label,tgt in [('local','127.0.0.1'),('lan',lan)]:
     if label=='lan' and (not lan or not re.search(r'\binet '+re.escape(lan)+r'/',addrs)):
         print('lan=ip_not_on_this_server');continue
     print(label+'_tls='+ask(tgt,'page'),label+'_api='+ask(tgt,'who'))
+    if label=='lan' and any(ipaddress.IPv4Address(tgt) in ipaddress.IPv4Network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+        rc,body=run('curl','-q','-fsS','--noproxy','*','--max-time','4','--max-filesize','256',
+            '-H','Origin: http://'+tgt,'-H','Content-Type: application/json','-H','X-Ridge-Game: 3','-d','{"op":"who"}',
+            'http://'+tgt+':19419/golf/api/guest')
+        print('lan_guest='+('ok' if not rc and re.fullmatch(r'\{"user":null,"now":\d+\}',body) else 'unavailable'))
 rc,listener=run('ss','-Hltn','sport = :443')
 print('https_listen='+('unknown' if rc else 'yes' if listener else 'no'))
 ufw='not_installed'
