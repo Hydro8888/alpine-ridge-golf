@@ -1,11 +1,11 @@
-Alpine Ridge 18 • Version 2.0 • 2026-12-26
-Original 18-hole golf simulator
+Alpine Ridge 18 • Version 3.0 • 2026-12-26
+Seven original courses with 126 playable holes
 
 The fictional location, hole layouts, interface, swing rig, apparel, equipment,
 course assembly and real-time shaders were created for Alpine Ridge.
-The four photographs in the gallery are Cycles renders of the playable first
-tee. Blender was used to model clothing details, prepare materials, bake
-ambient occlusion and grass, and render foliage and stills.
+The four gallery stills and the tee shot film are Blender Cycles renders
+of the playable first tee. Blender was used to model clothing details, prepare materials, bake
+ambient occlusion and grass, and render foliage, stills and animation.
 
 CC0 materials and meshes
 https://creativecommons.org/publicdomain/zero/1.0/
@@ -34,14 +34,19 @@ https://polyhaven.com/a/tree_small_02
 https://polyhaven.com/a/fern_02
 https://polyhaven.com/a/rock_moss_set_01
 
-Mountain skyline and broadleaf tree textures were created for this game
-using OpenAI image generation.
+Six mountain panoramas, six pairs of regional panoramas, broadleaf tree
+textures and palms were created for this game using OpenAI image generation.
+The landscapes and routing are imaginative interpretations of the regions.
 
 Original music and sound design
-Morning, Cedar and Alpenglow, woodland birds, mountain air, valley ambience,
-lake, flowing water, splash, driver, iron and cup sounds were created with
-OpenAI Sound and edited for play. Additional short effects are synthesized
-with Web Audio. The mix changes with wind, altitude and distance to water.
+Morning, Cedar and Alpenglow were made with OpenAI Sound for this game.
+Ten nature layers include mountain air, valley ambience, birds, water,
+trees, meadow insects, surf, a waterfall and volcanic rumbling.
+Twelve golf effects include club strikes,
+sand spray, tree hits, surface contacts, rolling, a splash and the cup.
+All were created with OpenAI Sound
+and edited for play. Web Audio mixes the layers by position, wind and speed
+and supplies short fallback tones if effects cannot be loaded.
 
 Three.js is distributed under the MIT license.
 Inter Tight, Barlow Semi Condensed and Noto Sans KR use the SIL Open Font License.
