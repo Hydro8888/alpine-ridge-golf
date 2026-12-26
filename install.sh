@@ -1,5 +1,5 @@
 #!/bin/sh
-# Alpine Ridge 4.0 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
+# Alpine Ridge 4.1 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
 # Usage: sudo sh install.sh PUBLIC_IPV4
 # Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
@@ -30,8 +30,8 @@ arm64|aarch64)
   lego_sha=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999 ;;
 *) die '64비트 x86 또는 ARM 우분투 서버가 필요합니다.' ;;
 esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/10b5b8d5285d5821f8bfc05f2cf4a47726fdff70/golf.zip'
-archive_sha='a9d76b6adfe7f27283d372f462cdd4551287730bc7cc38a4603fa9915990d513'
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/7ed384f5409532176b891f60f48e8d1534de4a61/golf.zip'
+archive_sha='9389bb5614b31cf731b3cf84399aabe7bd6a0d266edec364318d6eb1cbc18e9e'
 work=$(mktemp -d /tmp/alpine-ridge-install.XXXXXXXXXX) || die 'temporary directory'
 clean() { case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac; }
 trap clean EXIT
@@ -72,6 +72,36 @@ prior = {
 }
 class Stop(Exception):
     pass
+# Self-hosted installations have a single, exact deployment-specific meta
+# tag in the HTML. Validate the complete tree after removing just this tag.
+# The public archive and the server address are checked independently.
+hosted_prior = {
+    'bc141ecc67186b4d64a4bd117d413e16c3fe58b268428a93db2d8d685c3e521a':
+        ('4',68,'9a924804e1ac1bcc3fc395a9e36e3c7941ac23829771e466d3a9aa3ac8270f29')
+}
+def allow_previous(page,tag):
+    if page.count(tag)!=1:return
+    normalized=hashlib.sha256(page.replace(tag,b'<head>',1)).hexdigest()
+    if normalized not in hosted_prior:return
+    version,n,wanted=hosted_prior[normalized]
+    digest=hashlib.sha256(page).digest()
+    def accept(current,files):
+        if files.get('index.html')!=digest or len(files)!=n:return
+        canonical=dict(files)
+        canonical['index.html']=bytes.fromhex(normalized)
+        for name in files:
+            parent=os.path.dirname(name)
+            while parent:
+                canonical[parent+'/']=b''
+                parent=os.path.dirname(parent)
+        if tree_id(canonical)==wanted and tree_id(dict(canonical,**{'index.html':digest}))==current:
+            prior[current]=(version,n,digest)
+    return accept
+def tree_id(files):
+    tree=hashlib.sha256()
+    for name,value in sorted(files.items()):
+        tree.update(os.fsencode(name)+b'\0'+value)
+    return tree.hexdigest()
 def require(ok, message):
     if not ok:
         raise Stop(message)
@@ -103,10 +133,7 @@ def fingerprint(directory, allowed=None):
                     '링크, 특수 파일 또는 확인할 수 없는 파일이 있습니다.')
             with open(entry.path, 'rb', opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as data:
                 files[name] = hashlib.sha256(data.read()).digest()
-    tree = hashlib.sha256()
-    for name, value in sorted(files.items()):
-        tree.update(os.fsencode(name) + b'\0' + value)
-    return tree.hexdigest(), {k: v for k, v in files.items() if v}
+    return tree_id(files), {k: v for k, v in files.items() if v}
 def http(path, tls=False):
     # Loopback only. Ignore proxies, curl config files and HTTP redirects.
     r = subprocess.run(['curl','-q','--noproxy','*','-sS','--max-filesize','12582912',
@@ -153,12 +180,14 @@ def main():
     html = Path(ref,'index.html')
     raw=html.read_text()
     require(raw.count('<head>')==1,'게임 시작 화면 오류')
-    html.write_text(raw.replace('<head>','<head>\n  <meta name="golf-server" content="https://'+host+'/golf/">'))
+    tag='<head>\n  <meta name="golf-server" content="https://'+host+'/golf/">'
+    html.write_text(raw.replace('<head>',tag))
     new, files = fingerprint(ref)
     require(len(files)==count and 'index.html' in files,'배포본 파일 구성이 잘못되었습니다.')
     allowed = set(files) | {'assets/index-B6qVwHqf.css','assets/index-CHDWDr8o.js',
                            'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css',
-                           'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css'}
+                           'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css',
+                           'assets/index-CQ5lH-_R.js','assets/index-D8Vrc1oL.css'}
     for name in files:
         parent = os.path.dirname(name)
         while parent:
@@ -176,9 +205,11 @@ def main():
     seen = http('/golf/')
     upgrade=os.path.lexists(dest)
     if upgrade:
-        require(seen[0]=='200' and seen[1] in {files['index.html']} | {v[2] for v in prior.values()},
+        accept=allow_previous(Path(work,'reply').read_bytes(),tag.encode())
+        require(seen[0]=='200' and (accept or seen[1] in {files['index.html']} | {v[2] for v in prior.values()}),
                 '기존 /golf/ 페이지가 다릅니다. 그대로 두고 중단했습니다.')
         current, oldfiles=inspect(dest)
+        if accept:accept(current,oldfiles)
         if current==new:
             check_site(files, homepage)
             log('게임 파일이 최신 상태입니다. HTTPS와 게임 서버를 확인합니다.')
@@ -187,7 +218,7 @@ def main():
             test_api()
             return message(root)
         require(current in prior and len(oldfiles)==prior[current][1] and seen[1]==prior[current][2],
-            '기존 /golf/가 배포된 1.0·2.0·3.0 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
+            '기존 /golf/가 지원되는 배포 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
         check_site(oldfiles,homepage)
     else:
         require(seen[0]=='404','기존 /golf/ 응답이 있습니다. 설치하지 않았습니다.')
@@ -349,14 +380,16 @@ def test_api(ssl=True):
         time.sleep(.45)
     raise Stop('게임룸 시작 실패. sudo journalctl -u alpine-ridge -n 20 --no-pager 로 확인하세요.')
 def message(root):
-    log('GOLF INSTALL OK - Alpine Ridge 4.0 | HTTP + HTTPS %d/%d | API OK' % (count,count))
+    log('GOLF INSTALL OK - Alpine Ridge 4.1 | HTTP + HTTPS %d/%d | API OK' % (count,count))
     log('게임과 초대    '+tls+'/golf/')
-    log('게임룸 바로가기 '+tls+'/golf/?online')
+    log('로그인 · 게임룸 '+tls+'/golf/?online')
+    log('연결 확인       '+tls+'/golf/status')
     log('자체 서버 로그인과 인증서 자동 갱신이 준비됐습니다.')
     log('외부 접속은 휴대폰 Wi-Fi를 끄고 위 HTTPS 주소로 확인하세요.')
     log('공유기 포트 전달  TCP 80 → 80 (인증서 갱신), TCP 443 → 443 (게임룸)')
-    for addr in addresses()[:3]:
-        log('내부 주소 후보 '+addr+'  |  내부망 싱글  http://'+addr+'/golf/')
+    route=capture('ip','-4','route','get',host) if quiet('ip','-4','route','get',host) else ''
+    local=re.search(r'\bsrc ([0-9.]+)',route)
+    if local and local[1] in addresses():log('내부망 게임     http://'+local[1]+'/golf/')
     if quiet('sh','-c','command -v ufw') and 'Status: active' in capture('env','LC_ALL=C','ufw','status'):
         log('UFW 사용 중입니다. 외부 접속이 안 되면 sudo ufw status 에서 TCP 443도 확인하세요.')
     log('계정 백업은 /var/lib/alpine-ridge 폴더의 DB와 키를 반드시 함께 보관하세요.')
@@ -520,6 +553,10 @@ def setup(root):
     test_api(False)
     run('systemctl','reload','nginx')
     test_api()
+    for attempt in range(12):
+        if quiet(*flags,'--noproxy','*','-f','--connect-to',host+':443:127.0.0.1:443',tls+'/golf/status'):break
+        time.sleep(.35)
+    else:raise Stop('HTTPS 게임룸 상태 확인 실패')
     run('systemctl','restart' if changed else 'start',timer)
     require(quiet('systemctl','is-active','--quiet',timer) and quiet('systemctl','is-enabled','--quiet',unit),
            '게임 서비스 자동 시작이나 인증서 갱신 등록을 확인할 수 없습니다.')
@@ -555,5 +592,64 @@ except BaseException as e:
     sys.exit('GOLF INSTALL STOP - '+str(e))
 
 RIDGE_PY
+(
+#!/bin/sh
+# Read-only. Checks our own Nginx and game, with no login, cookie or secret.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+[ "$#" -ge 1 ] || { echo 'sh golf-network.sh PUBLIC_IPV4 [LAN_IPV4]'; exit 2; }
+case "$1${2:-}" in *[!0-9.]*) echo 'IPv4 주소를 확인하세요.'; exit 2;; esac
+python3 -I -S - "$@" <<'PY'
+import subprocess as sp,sys,ipaddress,os,re
+host=str(ipaddress.IPv4Address(sys.argv[1]))
+lan=str(ipaddress.IPv4Address(sys.argv[2])) if len(sys.argv)>2 else None
+def run(*args):
+    try:
+        r=sp.run(args,capture_output=True,text=True,timeout=12,encoding='utf8',errors='replace')
+        return r.returncode,r.stdout.strip()
+    except (OSError,sp.TimeoutExpired):return -1,''
+def ask(tgt,op):
+    uri='https://'+host
+    args=['curl','-q','--silent','--connect-timeout','3','--max-time','6','--max-filesize','48000',
+          '--noproxy','*','--connect-to',host+':443:'+tgt+':443','--proto','=https','-w','\n%{http_code}']
+    if op=='who':args+=['-H','Origin: '+uri,'-H','X-Ridge-Game: 3','-H','Content-Type: application/json','-d','{"op":"who"}']
+    rc,raw=run(*args,uri+'/golf/'+('api/club' if op=='who' else '?online'))
+    if rc:return {7:'refused',28:'timeout',35:'tls_handshake',60:'certificate'}.get(rc,'curl_'+str(rc))
+    page,_,status=raw.rpartition('\n')
+    if status!='200':return 'http_'+status
+    if op=='who':
+        if re.fullmatch(r'\{"user":null,"now":\d+\}',page):return 'ok'
+        return 'unexpected'
+    if '<meta name="golf-server" content="'+uri+'/golf/">' not in page:return 'wrong_page'
+    return 'ok_buttons' if 'id="accountButton"' in page and 'id="logoutButton"' in page else 'ok_4.0'
+print('--- GOLF NET 4.1 ---')
+for name in ('nginx','alpine-ridge','alpine-ridge-renew.timer'):
+    value=run('systemctl','is-active',name)[1]
+    print(name+'='+(value if value in ('active','inactive','failed','activating') else 'unknown'))
+status,addrs=run('ip','-4','-o','addr','show','scope','global')
+if not lan:
+    route=run('ip','-4','route','get',host)[1]
+    m=re.search(r'\bsrc ([\d.]+)\b',route)
+    if m:lan=m[1]
+for label,tgt in [('local','127.0.0.1'),('lan',lan)]:
+    if label=='lan' and (not lan or not re.search(r'\binet '+re.escape(lan)+r'/',addrs)):
+        print('lan=ip_not_on_this_server');continue
+    print(label+'_tls='+ask(tgt,'page'),label+'_api='+ask(tgt,'who'))
+rc,listener=run('ss','-Hltn','sport = :443')
+print('https_listen='+('unknown' if rc else 'yes' if listener else 'no'))
+ufw='not_installed'
+if os.access('/usr/sbin/ufw',os.X_OK):
+    rc,out=run('ufw','status')
+    if rc:ufw='requires_sudo'
+    elif 'Status: inactive' in out:ufw='off'
+    else:
+        state=re.search(r'^(?:443(?:/tcp)?|Nginx (?:Full|HTTPS))\s+(ALLOW|DENY|REJECT|LIMIT)(?: IN)?\s+Anywhere\s*$',out,re.M)
+        ufw='active_'+(state[1].lower() if state else 'check_443')
+print('ufw='+ufw)
+print('--- END GOLF NET ---')
+PY
+
+) || echo "게임 설치 완료 · 네트워크 추가 확인은 건너뜁니다."
 )
 install_alpine_ridge "$@"
