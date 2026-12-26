@@ -1,5 +1,5 @@
 #!/bin/sh
-# Alpine Ridge 18 v2.0 - Ubuntu / Nginx
+# Alpine Ridge 18 v3.0 - Ubuntu / Nginx
 # Usage: sudo sh install.sh [server-hostname]
 # This is invoked only after the complete installer has been received.
 install_alpine_ridge() (
@@ -10,8 +10,8 @@ unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
 umask 077
 vhost=${1:-localhost}
 case "$vhost" in *[!a-zA-Z0-9.-]*|''|.*|-*) printf 'Provide an IPv4 address or hostname.\n' >&2; exit 1 ;; esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/2a4af453402e17ad005c0847748e4541c09b8831/golf.zip'
-archive_sha='d7fa1764f0e9a1a2046e3c20f3b1b12f6ed78d44df07a1729d75923353aa5da8'
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/e9d35a7b40ec2110937150e13c584e5c9d26d718/golf.zip'
+archive_sha='566bf85e7a29e8924f917a24f3497d2ef0172550ecfc105b4d60ec5474ae2380'
 die() { printf '%s\n' "GOLF INSTALL STOP - $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die '관리자 권한이 필요합니다. sudo sh install.sh'
 for tool in curl sha256sum unzip python3 mktemp cp chmod; do
@@ -26,7 +26,7 @@ trap 'exit 1' HUP INT TERM
 echo '[1/4] GitHub에서 공개 게임 다운로드 및 SHA-256 검사'
 curl -q --fail --silent --show-error --location --max-redirs 3 --retry 2 \
     --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 360 \
-    --max-filesize 33554432 --output "$work/game.zip" "$url" || die 'GitHub download failed'
+    --max-filesize 41943040 --output "$work/game.zip" "$url" || die 'GitHub download failed'
 printf '%s  %s\n' "$archive_sha" "$work/game.zip" | sha256sum --check --status - || die 'ZIP checksum mismatch'
 unzip -qq "$work/game.zip" -d "$work/reference" || die 'cannot extract ZIP'
 # Only modules supplied by Ubuntu python3-minimal are required.
@@ -34,9 +34,14 @@ python3 -I -S - "$work" "$vhost" <<'RIDGE_PY'
 import fcntl, hashlib, os, signal, stat, subprocess, sys
 work, host = sys.argv[1:]
 ref = work + '/reference/golf'
-count = 40
-v1 = '3a39461c007a2595e14fe0f1621d986698bd8694bd238d5b25a9aaf1df2dc0a4'
-v1_index = 'afe2fccde5ac3c66228bef36e969c74ae00630a3b233a903febc571eb4013ed5'
+count = 65
+# Complete stock directory fingerprints, file counts and HTML digests.
+prior = {
+    '3a39461c007a2595e14fe0f1621d986698bd8694bd238d5b25a9aaf1df2dc0a4':
+        ('1',22,bytes.fromhex('afe2fccde5ac3c66228bef36e969c74ae00630a3b233a903febc571eb4013ed5')),
+    '3d059663cd61124de6fb7e3117a1a37e453831e9e787a30c2d4099552bf7d6ba':
+        ('2',40,bytes.fromhex('bf6a67bbb9563a6c527eaad936b019561168473d09fdde43881b235cb59c75da'))
+}
 class Stop(Exception):
     pass
 def require(ok, message):
@@ -60,7 +65,7 @@ def fingerprint(directory, allowed=None):
             key = name+'/' if stat.S_ISDIR(st.st_mode) else name
             require(allowed is None or key in allowed,
                     '다른 파일이 있습니다. 기존 폴더를 보존하고 중단했습니다.')
-            require(st.st_uid == 0 and not st.st_mode & 0o022 and len(files) < 60,
+            require(st.st_uid == 0 and not st.st_mode & 0o022 and len(files) < 82,
                     '기존 경로의 소유자, 권한 또는 항목 수가 다릅니다.')
             if stat.S_ISDIR(st.st_mode):
                 files[name + '/'] = b''
@@ -108,9 +113,10 @@ def check_site(files, homepage):
         require((code,actual)==('200',wanted),'Nginx 검증 실패 '+route+' HTTP '+code)
     require(http('/')==homepage, '기본 홈페이지 응답이 달라졌습니다.')
 def message():
-    log('GOLF INSTALL OK - Alpine Ridge 2.0, local HTTP 200, %d/%d files verified' % (count,count))
+    log('GOLF INSTALL OK - Alpine Ridge 3.0, local HTTP 200, %d/%d files verified' % (count,count))
     log('Game  http://'+host+'/golf/')
     log('HTTPS  https://hydro8888.github.io/alpine-ridge-golf/')
+    log('온라인 게임룸  https://alpine-ridge-golf.james8888888.chatgpt.site/')
 def exchange(src, dst):
     # On full Ubuntu installations swap directories atomically. For
     # python3-minimal use guarded same-filesystem renames with rollback.
@@ -123,7 +129,8 @@ def exchange(src, dst):
 def main():
     new, files = fingerprint(ref)
     require(len(files)==count and 'index.html' in files,'배포본 파일 구성이 잘못되었습니다.')
-    allowed = set(files) | {'assets/index-B6qVwHqf.css','assets/index-CHDWDr8o.js'}
+    allowed = set(files) | {'assets/index-B6qVwHqf.css','assets/index-CHDWDr8o.js',
+                           'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css'}
     for name in files:
         parent = os.path.dirname(name)
         while parent:
@@ -141,28 +148,28 @@ def main():
     seen = http('/golf/')
     upgrade=os.path.lexists(dest)
     if upgrade:
-        require(seen in [('200',files['index.html']),('200',bytes.fromhex(v1_index))],
+        require(seen[0]=='200' and seen[1] in {files['index.html']} | {v[2] for v in prior.values()},
                 '기존 /golf/ 페이지가 다릅니다. 그대로 두고 중단했습니다.')
         current, oldfiles=inspect(dest)
         if current==new:
             check_site(files, homepage)
             log('같은 버전이 이미 설치되어 있습니다. 변경 없음.')
             return message()
-        require(current==v1 and len(oldfiles)==22 and seen==('200',bytes.fromhex(v1_index)),
-            '기존 /golf/가 배포된 1판과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
+        require(current in prior and len(oldfiles)==prior[current][1] and seen[1]==prior[current][2],
+            '기존 /golf/가 배포된 1.0 또는 2.0 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
         check_site(oldfiles,homepage)
     else:
         require(seen[0]=='404','기존 /golf/ 응답이 있습니다. 설치하지 않았습니다.')
-    log('[3/4]', '기존 1판 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
+    log('[3/4]', '기존 '+prior[current][0]+'.0 백업 후 새 버전으로 교체' if upgrade else '신규 설치',dest)
     if upgrade:
         backups='/var/backups'
         os.makedirs(backups,mode=0o755,exist_ok=True)
         require(os.path.realpath(backups)==backups and os.stat(backups).st_uid==0 and
                 not os.stat(backups).st_mode & 0o022,'안전한 백업 폴더를 찾지 못했습니다.')
-        backup=backups+'/alpine-ridge-v1-'+os.urandom(8).hex()
+        backup=backups+'/alpine-ridge-v'+prior[current][0]+'-'+os.urandom(8).hex()
         os.mkdir(backup,0o700)
         subprocess.run(['cp','-a','--',dest,backup+'/golf'],check=True)
-        require(inspect(backup+'/golf')[0]==v1,'기존 버전 백업 확인 실패')
+        require(inspect(backup+'/golf')[0]==current,'기존 버전 백업 확인 실패')
         log('Backup ',backup+'/golf')
     stage=root+'/.golf-stage-'+os.urandom(12).hex()
     os.mkdir(stage,0o700)
@@ -180,7 +187,7 @@ def main():
                 os.chmod(os.path.join(folder,item),0o644)
         require(inspect(candidate)[0]==new,'새 버전 복사 확인 실패')
         if upgrade:
-            require(inspect(dest)[0]==v1,'설치 중 기존 폴더가 변경되었습니다.')
+            require(inspect(dest)[0]==current,'설치 중 기존 폴더가 변경되었습니다.')
         else:
             require(not os.path.lexists(dest),'설치 중 대상 경로가 생겼습니다.')
         swapped=upgrade and exchange(candidate,dest)
@@ -202,7 +209,7 @@ def main():
                 if os.path.lexists(before):
                     os.rename(before,dest)
             if upgrade:
-                require(inspect(dest)[0]==v1 and http('/golf/')==seen,'복원 확인 실패. 백업을 보존했습니다.')
+                require(inspect(dest)[0]==current and http('/golf/')==seen,'복원 확인 실패. 백업을 보존했습니다.')
             preserve=False
             log('ROLLBACK OK - 기존 상태로 복원했습니다.')
             raise
@@ -213,7 +220,7 @@ def main():
             if not os.path.lexists(tmp):
                 continue
             try:
-                if inspect(tmp)[0] not in (new,v1):
+                if inspect(tmp)[0] not in {new} | set(prior):
                     continue
                 for folder, dirs, items in os.walk(tmp,topdown=False):
                     for item in items:
