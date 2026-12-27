@@ -1,6 +1,7 @@
 #!/bin/sh
 # etourgolf 4.3 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
 # Usage: sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4] [etourgolf.com]
+# Existing 4.3 domain only: sudo sh install.sh --repair-8080
 # Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
 set -eu
@@ -10,6 +11,152 @@ unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT TAR_OPTIONS NODE_OPTIONS NODE_EXT
 umask 077
 die() { printf '%s\n' "GOLF INSTALL STOP - $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die 'sudo sh install.sh PUBLIC_IPV4'
+if [ "$#" -eq 1 ] && [ "$1" = --repair-8080 ]; then
+    python3 -I -S - <<'ETOUR_REPAIR'
+"""Route a pre-existing, shared port to the two managed golf hostnames.
+No downloads, DB edits, firewall rules, Nginx defaults or game restarts."""
+import fcntl,hashlib,os,re,signal,subprocess,sys,time
+from pathlib import Path
+
+base=Path('/etc/alpine-ridge')
+conf=Path('/etc/nginx/conf.d/etourgolf.conf')
+manifest=base/'deployment'
+domain='etourgolf.com'
+names=(domain,'www.'+domain)
+url='https://'+domain
+plain=b'    listen 80;\n'
+expanded=plain+b'    listen 8080;\n'
+def require(ok,message):
+    if not ok:raise RuntimeError(message)
+def protect(p,directory=False):
+    require(p.resolve()==p and not p.is_symlink(),'설치 경로를 확인하세요. '+str(p))
+    st=p.stat()
+    require(not st.st_uid and not st.st_mode&0o022,'관리 경로 권한을 확인하세요. '+str(p))
+    if directory:require(p.is_dir(),'폴더 확인 필요 '+str(p))
+    else:require(p.is_file() and st.st_nlink==1 and st.st_size<131072,'파일 확인 필요 '+str(p))
+def read(p):
+    protect(p)
+    return p.read_bytes()
+def commit(p,b,mode):
+    path=p.parent/('.etour-port-'+os.urandom(14).hex())
+    with path.open('xb') as out:
+        out.write(b)
+        out.flush()
+        os.fchmod(out.fileno(),mode)
+        os.fsync(out.fileno())
+    os.replace(path,p)
+def digest(b):return hashlib.sha256(b).hexdigest().encode()
+def run(*args):
+    r=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+    require(r.returncode==0,'실행 실패 '+args[0]+' '+args[1])
+    return r.stdout
+def testconf():
+    r=subprocess.run(['nginx','-t'],capture_output=True,timeout=15)
+    require(r.returncode==0 and not any(b'conflicting server name' in line and b'etourgolf.com' in line for line in r.stderr.splitlines()),
+            'Nginx 구문 또는 도메인 중복 오류')
+def fetch(path,host=domain,port=443,body=False):
+    secure=(port==443)
+    target=('https://' if secure else 'http://')+host
+    opts=['curl','-q','--noproxy','*','-sS','--connect-timeout','2','--max-time','5',
+          '--max-filesize','131072','--connect-to',host+(':443:' if secure else ':80:')+'127.0.0.1:'+str(port)]
+    if body:opts+=['-H','Origin: '+url,'-H','X-Ridge-Game: 3','-H','Content-Type: application/json','-d','{"op":"who"}']
+    data,_,status=run(*opts,'-w','\n%{http_code} %{redirect_url}',target+path).rpartition(b'\n')
+    return status.decode().rstrip(),data
+def check_tls():
+    s,b=fetch('/status')
+    require(s=='200' and b'"game":"etourgolf"' in b,'HTTPS /status 확인 실패')
+    s,b=fetch('/member')
+    require(s=='200' and b'action="/member" method="post"' in b,'회원 로그인 확인 실패')
+    s,b=fetch('/member?view=signup')
+    require(s=='200' and b'data-op="signup"' in b,'회원 가입 확인 실패')
+    s,b=fetch('/api/club',body=True)
+    require(s=='200' and re.fullmatch(rb'\{"user":null,"now":\d+\}',b),'게임룸 API 확인 실패')
+    p='/?room=ABCD234'
+    require(fetch(p,names[1])[0]=='308 '+url+p,'www 전환 실패')
+    s,b=fetch(p)
+    require(s=='200' and b'<title>etourgolf</title>' in b,'초대 화면 확인 실패')
+def check_http(root,ports):
+    path='/.well-known/acme-challenge/'+os.urandom(18).hex()
+    key=Path(root+path)
+    protect(key.parent,True)
+    token=os.urandom(24).hex().encode()
+    with key.open('xb') as f:
+        f.write(token)
+        os.fchmod(f.fileno(),0o644)
+    try:
+        for p in ports:
+            for h in names:
+                for uri in ('/','/member?view=signup','/?room=ABCD234','/status'):
+                    require(fetch(uri,h,p)[0]=='308 '+url+uri,str(p)+' '+h+' HTTPS 이동 확인 실패')
+                require(fetch(path,h,p)==('200',token),str(p)+' 인증서 갱신 경로 확인 실패')
+    finally:key.unlink()
+def main():
+    require(os.geteuid()==0,'sudo가 필요합니다.')
+    for d in (base,conf.parent):protect(d,True)
+    env=read(base/'server.env')
+    match=re.search(rb'(?m)^GOLF_ROOT=(/usr/share/nginx/html|/var/www/html)$',env)
+    require(match,'기존 4.3 설치를 확인하세요.')
+    root=match[1].decode()
+    protect(Path(root),True)
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    lock=os.open(base/'renew.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    original=read(conf)
+    info=read(manifest)
+    line=os.fsencode(conf)+b' '+digest(original)+b'\n'
+    require(info.splitlines(keepends=True).count(line)==1,'기존 설정이 관리자에 의해 변경되어 보존합니다.')
+    require(original.count(plain)==1 and original.count(b'server_name etourgolf.com www.etourgolf.com;')==2 and
+            b'return 308 https://etourgolf.com$request_uri;' in original,'골프용 4.3 도메인 설정을 먼저 설치하세요.')
+    testconf()
+    cfg=run('nginx','-T')
+    # Never create a new shared socket, use a TLS port as plain HTTP or set a default.
+    listeners=re.findall(rb'(?m)(?:^|[;{}])\s*listen\s+(?:(?:0\.0\.0\.0|\*):)?8080\b([^;{}\n]*)(?=;)',
+                         re.sub(rb'#[^\n]*',b'',cfg))
+    require(any(b'default_server' in flags.split() for flags in listeners)
+            and not any(set(flags.split()) & {b'ssl',b'proxy_protocol',b'quic'} for flags in listeners),
+            '기존 Nginx HTTP 8080 기본 사이트가 확인되지 않아 보존합니다.')
+    print('[1/3] 기존 도메인, 인증서, 간편 로그인 및 게임룸 확인',flush=True)
+    check_tls()
+    check_http(root,[80])
+    path='/'
+    before=fetch(path,'default.invalid',8080)
+    expected=original if expanded in original else original.replace(plain,expanded,1)
+    require(expected.count(b'listen 8080;')==1,'8080 설정을 확인하세요.')
+    saved=base/'domain-before-8080.conf.bak'
+    print('[2/3] etourgolf.com 및 www 이름으로만 기존 8080 수신',flush=True)
+    if expected!=original:
+        if not os.path.lexists(saved):commit(saved,original,0o600)
+        else:require(read(saved)==original,'기존 백업이 달라 보존합니다.')
+        require(read(conf)==original and read(manifest)==info,'다른 설정 작업이 진행 중입니다.')
+        signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGHUP,signal.SIGINT,signal.SIGTERM})
+        try:
+            commit(conf,expected,0o644)
+            testconf()
+            run('systemctl','reload','nginx')
+            for i in range(30):
+                if fetch('/',domain,8080)[0]=='308 '+url+'/':break
+                time.sleep(.2)
+            check_http(root,[80,8080])
+            check_tls()
+            require(fetch(path,'default.invalid',8080)==before,'기본 사이트 응답 변경 감지')
+            commit(manifest,info.replace(line,os.fsencode(conf)+b' '+digest(expected)+b'\n'),0o600)
+        except BaseException:
+            commit(conf,original,0o644)
+            if read(manifest)!=info:commit(manifest,info,0o600)
+            testconf()
+            run('systemctl','reload','nginx')
+            print('ETOUR ROLLBACK OK',flush=True)
+            raise
+    else:check_http(root,[8080])
+    print('[3/3] ETOUR ROUTE OK - local 80 + 8080 -> HTTPS | member signup invite API ACME OK')
+    print('서버 내부 확인 완료. 외부 접속 확인  '+url+'/status')
+try:main()
+except BaseException as e:
+    sys.exit('ETOUR ROUTE STOP - '+str(e))
+ETOUR_REPAIR
+    exit
+fi
 [ "$#" -ge 1 ] && [ "$#" -le 3 ] || die 'sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4] [etourgolf.com]'
 RIDGE_DOMAIN=${3:-}
 case "$RIDGE_DOMAIN" in ''|etourgolf.com) ;; *) die '게임 도메인은 etourgolf.com을 지정하세요.' ;; esac
@@ -335,6 +482,7 @@ domain_config=Path('/etc/nginx/conf.d/etourgolf.conf')
 domain_hosts=('etourgolf.com','www.etourgolf.com')
 domain=''
 apex_index=b''
+extra_http=False
 def select_domain():
     requested=os.environ.get('RIDGE_DOMAIN','')
     require(requested in ('',domain_hosts[0]),'지원하지 않는 도메인입니다.')
@@ -345,7 +493,10 @@ def select_domain():
         return domain_hosts[0]
     return requested
 def domain_conf(root):
-    return (pack/'domain.tmpl').read_text().replace('@ROOT@',root).encode()
+    text=(pack/'domain.tmpl').read_text().replace('@ROOT@',root)
+    if extra_http:
+        text=text.replace('    listen 80;\n','    listen 80;\n    listen 8080;\n',1)
+    return text.encode()
 def check_nginx_domain_free():
     # Parse only server_name directives. Do not print or store the configuration.
     tested=subprocess.run(['nginx','-T'],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
@@ -354,10 +505,13 @@ def check_nginx_domain_free():
     require(not any(b'etourgolf.com' in s.lower() for s in names),
             'etourgolf.com의 기존 Nginx 설정을 보존했습니다. 중복 도메인 설정을 확인하세요.')
 def preflight_domain(root,old):
+    global extra_http
     if os.path.lexists(domain_config):
         data=read_if(domain_config)
         require(old.get(str(domain_config))==hashlib.sha256(data).hexdigest(),
                 '기존 etourgolf.conf 설정을 보존했습니다. 관리자 설정을 확인하세요.')
+        # Carry forward only a previously installed, fingerprinted named listener.
+        extra_http=(b'\n    listen 8080;\n' in data)
     else:
         check_nginx_domain_free()
     # The IP game and LAN guest service can be used independently. Avoid
@@ -420,6 +574,11 @@ def check_domain(files,root):
     room='/?room=ABCD234'
     for name in domain_hosts:
         req(room,scheme='http',dns=name,code=308,target=base+room)
+        if extra_http:
+            resp=capture('curl','-q','--noproxy','*','--max-time','6','-sS','-o','/dev/null',
+                         '-w','%{http_code} %{redirect_url}','-H','Host: '+name,
+                         'http://127.0.0.1:8080'+room)
+            require(resp=='308 '+base+room,'도메인 8080 전달 확인 실패')
     req(room,dns=domain_hosts[1],code=308,target=base+room)
     req('/golf'+room,code=302,target=base+room)
     require(req(room)==apex_index,'초대 주소 확인 실패')
