@@ -1,6 +1,6 @@
 #!/bin/sh
-# Alpine Ridge 4.2.1 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
-# Usage: sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4]
+# etourgolf 4.3 | self-hosted Ubuntu / Nginx, Linux x86-64 and arm64
+# Usage: sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4] [etourgolf.com]
 # Calls the function only once the complete installer has arrived.
 install_alpine_ridge() (
 set -eu
@@ -10,7 +10,10 @@ unset CDPATH UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT TAR_OPTIONS NODE_OPTIONS NODE_EXT
 umask 077
 die() { printf '%s\n' "GOLF INSTALL STOP - $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die 'sudo sh install.sh PUBLIC_IPV4'
-[ "$#" = 1 ] || [ "$#" = 2 ] || die 'sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4]'
+[ "$#" -ge 1 ] && [ "$#" -le 3 ] || die 'sudo sh install.sh PUBLIC_IPV4 [PRIVATE_GUEST_IPV4] [etourgolf.com]'
+RIDGE_DOMAIN=${3:-}
+case "$RIDGE_DOMAIN" in ''|etourgolf.com) ;; *) die '게임 도메인은 etourgolf.com을 지정하세요.' ;; esac
+export RIDGE_DOMAIN
 RIDGE_LOCAL=${2:-}
 case "$RIDGE_LOCAL" in *[!0-9.]*) die '게스트용 내부 IPv4 주소를 확인하세요.' ;; esac
 export RIDGE_LOCAL
@@ -33,8 +36,8 @@ arm64|aarch64)
   lego_sha=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999 ;;
 *) die '64비트 x86 또는 ARM 우분투 서버가 필요합니다.' ;;
 esac
-url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/723477eb1101805c575753e4c9fa5c9c1fc0fb5f/golf.zip'
-archive_sha='e55f13ea7d94b9dc8af77ba637a7a67d0f270ae630f4944d8930271938af3458'
+url='https://raw.githubusercontent.com/Hydro8888/alpine-ridge-golf/14cc98752d6c1faa05fcdc2bec87f7efb98a0e61/golf.zip'
+archive_sha='c0d435c53d9eee436578338cee7961360ba3b04fb58eb1fa9826363fd5313ca3'
 work=$(mktemp -d /tmp/alpine-ridge-install.XXXXXXXXXX) || die 'temporary directory'
 clean() { case "$work" in /tmp/alpine-ridge-install.*) rm -rf -- "$work" ;; esac; }
 trap clean EXIT
@@ -63,7 +66,7 @@ import fcntl, hashlib, os, signal, stat, subprocess, sys, time, re, pwd, grp, ip
 from pathlib import Path
 work, host, ident = sys.argv[1:]
 ref = work + '/reference/golf'
-count = 71
+count = 75
 # Complete stock directory fingerprints, file counts and HTML digests.
 prior = {
     '3a39461c007a2595e14fe0f1621d986698bd8694bd238d5b25a9aaf1df2dc0a4':
@@ -84,7 +87,9 @@ hosted_prior = {
     '7b0b4283e147fb83e6bacd0475db014c5bb2bd84876ce1a04a90f872c52e2f2e':
         ('4.1',68,'672d094765ff82a78ca28b14ccc31a7a19c73274b97fc18fabbdf7391cd1368a'),
     '678e005bbd85fd3688926effea68e9e70fe488b6b5aff8146b2f754888e4c4b2':
-        ('4.2',71,'4300c877a948ca71c7c218745b4b1db274cd6cd7b0597d3677371ef55ea76087')
+        ('4.2',71,'4300c877a948ca71c7c218745b4b1db274cd6cd7b0597d3677371ef55ea76087'),
+    '366420e2b7b5566be8a2dff2609d8a79579ef02299ede41f7e6e690edb2953c8':
+        ('4.2.1',71,'6bcf2753f2f8e73dc90a08de6056da3467485da933131ad721b5353e749569d9')
 }
 def allow_previous(page,tag):
     if page.count(tag)!=1:return
@@ -184,10 +189,16 @@ def exchange(src, dst):
         return False
     return swap(-100,os.fsencode(src),-100,os.fsencode(dst),2)==0
 def main():
+    global domain,apex_index
+    domain=select_domain()
     html = Path(ref,'index.html')
     raw=html.read_text()
     require(raw.count('<head>')==1,'게임 시작 화면 오류')
     tag='<head>\n  <meta name="golf-server" content="https://'+host+'/golf/">'
+    oldtag=tag
+    apex_index=raw.replace('<head>','<head>\n  <meta name="golf-server" content="https://etourgolf.com/">').encode()
+    Path(work,'etour.html').write_bytes(apex_index)
+    if domain:tag+='\n  <meta name="golf-invite" content="https://etourgolf.com/">'
     html.write_text(raw.replace('<head>',tag))
     new, files = fingerprint(ref)
     require(len(files)==count and 'index.html' in files,'배포본 파일 구성이 잘못되었습니다.')
@@ -196,7 +207,8 @@ def main():
                            'assets/index-Cjb0GRs-.js','assets/index-PEQ1UFz6.css',
                            'assets/index-BFw0N4iK.js','assets/index-Dfl43eUV.css',
                            'assets/index-CQ5lH-_R.js','assets/index-D8Vrc1oL.css',
-                           'assets/index-BSBolO8o.js','assets/index-Dqhkn1jd.css'}
+                           'assets/index-BSBolO8o.js','assets/index-Dqhkn1jd.css',
+                           'assets/index-C77Ej6eb.js','assets/index-C9-ERsF9.css'}
     for name in files:
         parent = os.path.dirname(name)
         while parent:
@@ -214,7 +226,14 @@ def main():
     seen = http('/golf/')
     upgrade=os.path.lexists(dest)
     if upgrade:
-        accept=allow_previous(Path(work,'reply').read_bytes(),tag.encode())
+        prev_html=Path(work,'reply').read_bytes()
+        accept=allow_previous(prev_html,oldtag.encode()) or allow_previous(prev_html,tag.encode())
+        # Installation of the domain on the exact same IP-only build.
+        if domain and prev_html==raw.replace('<head>',oldtag).encode():
+            before,previous_files=inspect(dest)
+            expected={**files,'index.html':hashlib.sha256(prev_html).digest()}
+            require(previous_files==expected,'기존 IP 전용 게임 파일이 변경됐습니다.')
+            prior[before]=('4.3',len(files),expected['index.html'])
         require(seen[0]=='200' and (accept or seen[1] in {files['index.html']} | {v[2] for v in prior.values()}),
                 '기존 /golf/ 페이지가 다릅니다. 그대로 두고 중단했습니다.')
         current, oldfiles=inspect(dest)
@@ -225,6 +244,7 @@ def main():
             setup(root)
             check_site(files,homepage,True)
             test_api()
+            check_domain(files,root)
             return message(root)
         require(current in prior and len(oldfiles)==prior[current][1] and seen[1]==prior[current][2],
             '기존 /golf/가 지원되는 배포 원본과 다릅니다. 기존 파일을 보존하고 중단했습니다.')
@@ -274,6 +294,7 @@ def main():
             check_site(files,homepage)
             check_site(files,homepage,True)
             test_api()
+            check_domain(files,root)
         except BaseException:
             preserve=True
             if swapped:
@@ -307,6 +328,109 @@ def main():
             os.rmdir(stage)
         except OSError:
             log('임시 폴더를 보존했습니다.',stage)
+
+# Named virtual hosts are opt-in. All other HTTP services keep their routes.
+# The IP-only release and its renewal continue to work without a domain.
+domain_config=Path('/etc/nginx/conf.d/etourgolf.conf')
+domain_hosts=('etourgolf.com','www.etourgolf.com')
+domain=''
+apex_index=b''
+def select_domain():
+    requested=os.environ.get('RIDGE_DOMAIN','')
+    require(requested in ('',domain_hosts[0]),'지원하지 않는 도메인입니다.')
+    # A short update command must never silently remove a managed domain.
+    installed=read_if(service/unit) or b''
+    if b'\nEnvironment=GOLF_DOMAIN=etourgolf.com\n' in installed:
+        require(os.path.lexists(domain_config),'관리하던 도메인 설정이 없습니다. 먼저 기존 설정을 확인하세요.')
+        return domain_hosts[0]
+    return requested
+def domain_conf(root):
+    return (pack/'domain.tmpl').read_text().replace('@ROOT@',root).encode()
+def check_nginx_domain_free():
+    # Parse only server_name directives. Do not print or store the configuration.
+    tested=subprocess.run(['nginx','-T'],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    require(tested.returncode==0,'Nginx 설정 검사에 실패했습니다.')
+    names=re.findall(rb'\bserver_name\s+([^;{}]+);',re.sub(rb'#[^\n]*',b'',tested.stdout))
+    require(not any(b'etourgolf.com' in s.lower() for s in names),
+            'etourgolf.com의 기존 Nginx 설정을 보존했습니다. 중복 도메인 설정을 확인하세요.')
+def preflight_domain(root,old):
+    if os.path.lexists(domain_config):
+        data=read_if(domain_config)
+        require(old.get(str(domain_config))==hashlib.sha256(data).hexdigest(),
+                '기존 etourgolf.conf 설정을 보존했습니다. 관리자 설정을 확인하세요.')
+    else:
+        check_nginx_domain_free()
+    # The IP game and LAN guest service can be used independently. Avoid
+    # requesting an ACME order while a new DNS record is still propagating.
+    if os.path.lexists(domain_config) and (etc/'acme/certificates/etour.crt').is_file():return
+    import socket
+    for dns in domain_hosts:
+        try:answers={row[4][0] for row in socket.getaddrinfo(dns,80,type=socket.SOCK_STREAM)}
+        except OSError:answers=set()
+        require(answers=={host},dns+' A 레코드를 공인 IP의 DNS only로 설정하고 남은 AAAA를 확인한 뒤 다시 실행하세요. 기존 서비스는 유지됩니다.')
+def challenge_domain(root):
+    parent=Path(root)/'.well-known/acme-challenge'
+    filename=os.urandom(16).hex()
+    sample=os.urandom(32).hex().encode()
+    token=parent/filename
+    with token.open('xb') as f:f.write(sample)
+    try:
+        token.chmod(0o644)
+        for dns in domain_hosts:
+            probe=subprocess.run([*flags,'--noproxy','*','-f','--resolve',dns+':80:127.0.0.1',
+                'http://'+dns+'/.well-known/acme-challenge/'+filename],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            require(not probe.returncode and probe.stdout==sample,
+                    dns+' HTTP 인증 경로를 확인하세요. 기존 사이트는 유지됩니다.')
+    finally:token.unlink()
+def domain_certificate(root):
+    log('도메인 인증서 및 www 확인  etourgolf.com')
+    cert=etc/'acme/certificates/etour.crt'
+    issuer=cert.parent/'etour.issuer.crt'
+    def valid():
+        return (cert.exists() and quiet('openssl','x509','-noout','-checkend','172800','-in',cert) and
+            all(quiet('openssl','verify','-purpose','sslserver','-verify_hostname',dns,
+                      '-untrusted',issuer,cert) for dns in domain_hosts))
+    challenge_domain(root)
+    if not valid():
+        cmd=[build/'lego','run','--path',etc/'acme','--server',account,'--accept-tos',
+            '--key-type','ec384','--domains',domain_hosts[0],'--domains',domain_hosts[1],'--cert.name','etour',
+            '--http','--http.webroot',root,'--no-random-sleep']
+        mask=os.umask(0o022)
+        try:
+            result=subprocess.run(cmd,env={'PATH':os.environ['PATH'],'HOME':'/root','LANG':'C.UTF-8'},timeout=330)
+        finally:os.umask(mask)
+        require(result.returncode==0,'도메인 인증 실패. 두 A 레코드와 외부 TCP 80, 경로 규칙을 확인하세요. 기존 서비스는 유지됩니다.')
+    require(valid(),'etourgolf.com 또는 www 인증서 체인 확인 실패')
+    log(capture('openssl','x509','-noout','-enddate','-in',cert))
+def check_domain(files,root):
+    if not domain:return
+    base='https://'+domain
+    opts=['curl','-q','-sS','--noproxy','*','--max-filesize','12582912','--connect-timeout','4','--max-time','18']
+    def req(path,*args,scheme='https',dns=domain,code=200,target=''):
+        port='443' if scheme=='https' else '80'
+        r=subprocess.run([*opts,'--resolve',dns+':'+port+':127.0.0.1','-o',work+'/domain-reply',
+            '-w','%{http_code} %{redirect_url}',*args,scheme+'://'+dns+path],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        require(not r.returncode and r.stdout.decode('utf8')==str(code)+' '+target,'도메인 연결 확인 실패 '+dns+path)
+        return Path(work,'domain-reply').read_bytes()
+    for filename,digest in sorted(files.items()):
+        if filename=='index.html':
+            require(req('/')==apex_index and req('/index.html')==apex_index,'게임 도메인 주소 확인 실패')
+        else:
+            require(hashlib.sha256(req('/'+filename)).digest()==digest,'도메인 파일 확인 실패 '+filename)
+    room='/?room=ABCD234'
+    for name in domain_hosts:
+        req(room,scheme='http',dns=name,code=308,target=base+room)
+    req(room,dns=domain_hosts[1],code=308,target=base+room)
+    req('/golf'+room,code=302,target=base+room)
+    require(req(room)==apex_index,'초대 주소 확인 실패')
+    require(req('/status')==b'{"game":"etourgolf","network":"lan","version":"4.3"}','도메인 게임룸 응답 오류')
+    require(b'action="/member" method="post"' in req('/member'),'도메인 간편 로그인 오류')
+    require(b'data-op="signup"' in req('/member?view=signup'),'도메인 회원 가입 오류')
+    who=['-H','X-Ridge-Game: 3','-H','Content-Type: application/json','--data','{"op":"who"}']
+    require(re.fullmatch(rb'\{"user":null,"now":\d+\}',req('/api/club','-H','Origin: '+base,*who)),
+            '도메인 게임룸 API 확인 실패')
+    req('/api/club','-H','Origin: '+tls,*who,code=403)
+    challenge_domain(root)
 
 # Self-hosted clubhouse. The dedicated game service is separate from the
 # static tree so neither backups nor server secrets can be fetched via HTTP.
@@ -407,23 +531,38 @@ def health(ssl=True):
     probe=subprocess.run([*flags,'--noproxy','*',*opts,'--fail','-H','Host: '+host,'-H','Origin: '+tls,
          '-H','X-Ridge-Game: 3','-H','Content-Type: application/json','--data','{"op":"who"}',url],
         stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    return probe.returncode==0 and re.fullmatch(rb'\{"user":null,"now":\d+\}',probe.stdout)
+    if probe.returncode or not re.fullmatch(rb'\{"user":null,"now":\d+\}',probe.stdout):return False
+    url=tls+'/golf/member' if ssl else 'http://127.0.0.1:19418/golf/member'
+    form=subprocess.run([*flags,'--noproxy','*',*opts,'--fail','-H','Host: '+host,url],
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    return form.returncode==0 and b'action="/golf/member" method="post"' in form.stdout and b'data-op="login"' in form.stdout
 def test_api(ssl=True):
     for attempt in range(40):
         if health(ssl):return
         time.sleep(.45)
     raise Stop('게임룸 시작 실패. sudo journalctl -u alpine-ridge -n 20 --no-pager 로 확인하세요.')
 def message(root):
-    log('GOLF INSTALL OK - Alpine Ridge 4.2.1 | HTTP + HTTPS %d/%d | API OK' % (count,count))
-    log('게임과 초대    '+tls+'/golf/')
-    log('로그인 · 게임룸 '+tls+'/golf/?online')
-    log('연결 확인       '+tls+'/golf/status')
+    log('GOLF INSTALL OK - etourgolf 4.3 | HTTP + HTTPS %d/%d | API OK' % (count,count))
+    base='https://etourgolf.com/' if domain else tls+'/golf/'
+    if domain:
+        log('DOMAIN OK - etourgolf.com + www | local HTTPS, routes and API verified')
+        log('기존 IP 주소    '+tls+'/golf/')
+    log('게임과 초대    '+base)
+    log('간편 로그인     '+base+'member')
+    log('회원 가입       '+base+'member?view=signup')
+    log('게임룸         '+base+'?online&v=43')
+    log('휴대폰 연결 점검 '+base+'check.html?v=43')
+    log('서버 상태       '+base+'status')
     log('자체 서버 로그인과 인증서 자동 갱신이 준비됐습니다.')
-    log('외부 접속은 휴대폰 Wi-Fi를 끄고 위 HTTPS 주소로 확인하세요.')
+    log('모바일에서는 이전 탭을 닫고 로그인 주소를 Chrome 또는 Safari의 새 탭에서 여세요.')
+    log('외부 접속은 휴대폰 Wi-Fi를 끄고 위 HTTPS 주소로 확인하세요. 인증서 경고 시 로그인하지 마세요.')
     log('공유기 포트 전달  TCP 80 → 80 (인증서 갱신), TCP 443 → 443 (게임룸)')
     route=capture('ip','-4','route','get',host) if quiet('ip','-4','route','get',host) else ''
     local=re.search(r'\bsrc ([0-9.]+)',route)
-    if local and local[1] in addresses():log('내부망 게임     http://'+local[1]+'/golf/')
+    internal=guest.split('/')[0] if guest else local[1] if local else ''
+    if internal and internal in addresses() and any(ipaddress.IPv4Address(internal) in ipaddress.IPv4Network(network)
+            for network in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+        log('내부망 게임     http://'+internal+'/golf/')
     if guest:
         log('LAN GUEST OK   http://'+guest.split('/')[0]+'/golf/?guest')
         log('내부 게스트 전용 TCP 19419는 외부에 포트 전달하지 마세요.')
@@ -438,8 +577,8 @@ def consent():
     terms=(match[1]+'\n').encode()
     if read_if(etc/'terms-ok')==terms:return
     log('')
-    log('Let’s Encrypt 무료 IP 인증서 신청 및 자동 갱신')
-    log('공인 IP가 공개 인증서 로그에 기록됩니다. 외부 TCP 80은 갱신 때도 필요합니다.')
+    log('Let’s Encrypt 무료 서버 인증서 신청 및 자동 갱신')
+    log('공인 IP와 신청한 도메인은 공개 인증서 로그에 기록됩니다. 외부 TCP 80은 갱신 때도 필요합니다.')
     log('약관  '+match[1])
     log('인증서 신청자 약관을 읽고 동의하면 YES 를 입력하세요. 그 외에는 중지합니다.')
     try:
@@ -488,10 +627,11 @@ def certificate(root):
             finally:os.umask(mask)
             require(r.returncode==0,'인증서 발급 실패. 공인 IP, 외부 TCP 80 포트 전달, 서버 시각을 확인하세요.')
         check_certificate()
+        if domain:domain_certificate(root)
 def stage_runtime():
     # Versioned, immutable private executable bundle. Never overwrite a
     # modified release. Installing an existing version verifies every file.
-    expected={'node':Path(work,'node'),'lego':Path(work,'lego'),
+    expected={'node':Path(work,'node'),'lego':Path(work,'lego'),'etour.html':Path(work,'etour.html'),
               'club.mjs':pack/'club.mjs','base.sql':pack/'base.sql','renew.sh':pack/'renew.sh'}
     exists=os.path.lexists(build)
     folder(build)
@@ -550,6 +690,7 @@ def preflight(root):
             k,digest=line.split(' ',1)
             old[k]=digest
     guest=guest_interface()
+    if domain:preflight_domain(root,old)
     if guest:
         in_use=quiet('sh','-c',"ss -Hltn 'sport = :19419' | grep -q .")
         require(not in_use or previous and active[unit] and b'Environment=GOLF_LAN=' in (read_if(service/unit) or b''),
@@ -574,6 +715,10 @@ def components(root):
         files[service/n]=(pack/n).read_bytes()
     if guest:
         files[service/unit]=files[service/unit].replace(b'[Service]\n',('[Service]\nEnvironment=GOLF_LAN='+guest+'\n').encode())
+    if domain:
+        files[domain_config]=domain_conf(root)
+        for label in (unit,'alpine-ridge-renew.service'):
+            files[service/label]=files[service/label].replace(b'[Service]\n',b'[Service]\nEnvironment=GOLF_DOMAIN=etourgolf.com\n')
     return files
 def setup(root):
     global started
@@ -582,9 +727,21 @@ def setup(root):
     folder(app)
     folder(etc,0o700,True)
     stage_runtime()
-    certificate(root)
     user()
+    # Run the actual service as its unprivileged account on a synthetic,
+    # in-memory DB before any service switch, using no sockets or secrets.
+    u=pwd.getpwnam(name)
+    log('임시 DB에서 회원 가입, 간편 로그인, 4명 입장, 경기 시작과 샷 동기화 점검')
+    try:
+        verify=subprocess.run([build/'node',build/'club.mjs','--self-test'],cwd=build,
+            user=u.pw_uid,group=u.pw_gid,extra_groups=[],timeout=90,
+            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},stdin=subprocess.DEVNULL)
+        require(verify.returncode==0,'게임룸 자체 시험 실패. 기존 서비스는 그대로입니다.')
+    except subprocess.TimeoutExpired:
+        raise Stop('게임룸 자체 시험 시간 초과. 기존 서비스는 그대로입니다.')
+    certificate(root)
     files=components(root)
+    if domain and not os.path.lexists(domain_config):check_nginx_domain_free()
     started=True
     if previous!=build:
         switch(build)
@@ -599,7 +756,9 @@ def setup(root):
     run('systemctl','reload','nginx')
     test_api()
     for attempt in range(12):
-        if quiet(*flags,'--noproxy','*','-f','--connect-to',host+':443:127.0.0.1:443',tls+'/golf/status'):break
+        result=subprocess.run([*flags,'--noproxy','*','-f','--connect-to',host+':443:127.0.0.1:443',tls+'/golf/status'],
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        if result.returncode==0 and result.stdout==b'{"game":"alpine-ridge","network":"lan","version":"4.3"}':break
         time.sleep(.35)
     else:raise Stop('HTTPS 게임룸 상태 확인 실패')
     run('systemctl','restart' if changed else 'start',timer)
@@ -654,25 +813,37 @@ def run(*args):
         r=sp.run(args,capture_output=True,text=True,timeout=12,encoding='utf8',errors='replace')
         return r.returncode,r.stdout.strip()
     except (OSError,sp.TimeoutExpired):return -1,''
-def ask(tgt,op):
+def ask(tgt,op,host=host):
+    base='/' if host=='etourgolf.com' else '/golf/'
     uri='https://'+host
     args=['curl','-q','--silent','--connect-timeout','3','--max-time','6','--max-filesize','48000',
           '--noproxy','*','--connect-to',host+':443:'+tgt+':443','--proto','=https','-w','\n%{http_code}']
     if op=='who':args+=['-H','Origin: '+uri,'-H','X-Ridge-Game: 3','-H','Content-Type: application/json','-d','{"op":"who"}']
-    rc,raw=run(*args,uri+'/golf/'+('api/club' if op=='who' else '?online'))
+    rc,raw=run(*args,uri+base+('api/club' if op=='who' else 'member' if op=='member' else '?login&v=43'))
     if rc:return {7:'refused',28:'timeout',35:'tls_handshake',60:'certificate'}.get(rc,'curl_'+str(rc))
     page,_,status=raw.rpartition('\n')
     if status!='200':return 'http_'+status
+    if op=='member':
+        return 'ok' if 'data-op="login"' in page and 'action="'+base+'member" method="post"' in page else 'wrong_page'
     if op=='who':
         if re.fullmatch(r'\{"user":null,"now":\d+\}',page):return 'ok'
         return 'unexpected'
-    if '<meta name="golf-server" content="'+uri+'/golf/">' not in page:return 'wrong_page'
-    return 'ok_buttons' if 'id="accountButton"' in page and 'id="logoutButton"' in page else 'ok_4.0'
-print('--- GOLF NET 4.2.1 ---')
+    if '<meta name="golf-server" content="'+uri+base+'">' not in page:return 'wrong_page'
+    if all('id="'+tag+'"' in page for tag in ('accountButton','logoutButton','preAccount','preChange','preRoom')) and '<meta name="golf-version" content="4.3">' in page:return 'ok_login_4.3'
+    return 'old_or_missing_buttons'
+print('--- GOLF NET 4.3 ---')
 for name in ('nginx','alpine-ridge','alpine-ridge-renew.timer'):
     value=run('systemctl','is-active',name)[1]
     print(name+'='+(value if value in ('active','inactive','failed','activating') else 'unknown'))
 status,addrs=run('ip','-4','-o','addr','show','scope','global')
+if not lan:
+    # A one-address update keeps the same guest interface as the old
+    # installation. Probe that interface, even on multi-NIC servers.
+    match=re.search(r'^Environment=GOLF_LAN=([\d.]+)/\d+$',
+                    run('systemctl','cat','alpine-ridge.service')[1],re.M)
+    if match:
+        try:lan=str(ipaddress.IPv4Address(match[1]))
+        except ValueError:pass
 if not lan:
     route=run('ip','-4','route','get',host)[1]
     m=re.search(r'\bsrc ([\d.]+)\b',route)
@@ -680,12 +851,16 @@ if not lan:
 for label,tgt in [('local','127.0.0.1'),('lan',lan)]:
     if label=='lan' and (not lan or not re.search(r'\binet '+re.escape(lan)+r'/',addrs)):
         print('lan=ip_not_on_this_server');continue
-    print(label+'_tls='+ask(tgt,'page'),label+'_api='+ask(tgt,'who'))
+    print(label+'_tls='+ask(tgt,'page'),label+'_api='+ask(tgt,'who'),label+'_member='+ask(tgt,'member'))
     if label=='lan' and any(ipaddress.IPv4Address(tgt) in ipaddress.IPv4Network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
         rc,body=run('curl','-q','-fsS','--noproxy','*','--max-time','4','--max-filesize','256',
             '-H','Origin: http://'+tgt,'-H','Content-Type: application/json','-H','X-Ridge-Game: 3','-d','{"op":"who"}',
             'http://'+tgt+':19419/golf/api/guest')
         print('lan_guest='+('ok' if not rc and re.fullmatch(r'\{"user":null,"now":\d+\}',body) else 'unavailable'))
+if os.path.isfile('/etc/nginx/conf.d/etourgolf.conf'):
+    print('domain_tls='+ask('127.0.0.1','page','etourgolf.com'),
+        'domain_api='+ask('127.0.0.1','who','etourgolf.com'),
+        'domain_member='+ask('127.0.0.1','member','etourgolf.com'))
 rc,listener=run('ss','-Hltn','sport = :443')
 print('https_listen='+('unknown' if rc else 'yes' if listener else 'no'))
 ufw='not_installed'
